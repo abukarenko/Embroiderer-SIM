@@ -78,6 +78,7 @@ class PipelineTests(unittest.TestCase):
             code=(Path(temporary)/'regions-mini.ngc').read_text(encoding='utf8')
             expected=sum(line.startswith('G1X') for line in code.splitlines())
             changes=sum(line=='M6' for line in code.splitlines())
+            self.assertEqual(changes,2)  # Two fill spools, then one shared outline spool.
             for variant in ('manual','auto'):
                 with self.subTest(variant=variant):
                     m=FirmwareMachine(ROOT,variant)
@@ -93,6 +94,7 @@ class PipelineTests(unittest.TestCase):
                         self.assertTrue(m.finished,state);self.assertFalse(m.failed)
                         self.assertEqual(m.stitches,expected)
                         self.assertEqual(thread_holds,changes)
+                        self.assertEqual(state['thread'],changes)
                         self.assertEqual(set(e['color'] for e in events if e['type']=='stitch'),set(range(changes+1)))
                         self.assertFalse(state['motor']);self.assertEqual(state['pwm'],500)
                     finally:m.close()

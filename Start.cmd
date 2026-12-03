@@ -1,12 +1,12 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if exist "release\Embroiderer-SIM-0.4.2-win-x64\EmbroidererSim.exe" (
-  start "" "release\Embroiderer-SIM-0.4.2-win-x64\EmbroidererSim.exe"
+if exist "release\Embroiderer-SIM-0.4.3-win-x64\EmbroidererSim.exe" (
+  start "" "release\Embroiderer-SIM-0.4.3-win-x64\EmbroidererSim.exe"
   exit /b 0
 )
-if exist "dist-0.4.2\EmbroidererSim.exe" (
-  start "" "dist-0.4.2\EmbroidererSim.exe"
+if exist "dist-0.4.3\EmbroidererSim.exe" (
+  start "" "dist-0.4.3\EmbroidererSim.exe"
   exit /b 0
 )
 if exist "dist\EmbroidererSim.exe" (

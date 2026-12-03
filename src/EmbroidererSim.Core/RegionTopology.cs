@@ -1,4 +1,4 @@
-using NetTopologySuite.Geometries;
+﻿using NetTopologySuite.Geometries;
 using NetTopologySuite.Noding.Snapround;
 using NetTopologySuite.Operation.Polygonize;
 using NetTopologySuite.Operation.Union;
@@ -6,7 +6,7 @@ using NetTopologySuite.Operation.Union;
 namespace EmbroidererSim.Core;
 
 public sealed record RegionStyle(int? FillRgb = null, int? OutlineRgb = null, TatamiPattern? Pattern = null,
-    double? Angle = null, double? Spacing = null, bool? Fill = null, bool? Outline = null);
+    double? Angle = null, double? Spacing = null, bool? Fill = null, bool? Outline = null, int? FillThread = null, int? OutlineThread = null);
 public sealed record EmbroideryRegion(int Id, IReadOnlyList<VectorContour> Rings, RegionStyle Style);
 
 /// <summary>Node and dissolve linework, then extract bounded planar faces without overlapping interiors.</summary>

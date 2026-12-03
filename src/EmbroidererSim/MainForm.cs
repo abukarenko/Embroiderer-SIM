@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.Json;
 using EmbroidererSim.Core;
 
@@ -15,7 +15,7 @@ internal sealed class MainForm : Form
     private readonly RichTextBox journal = new() { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 9), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(29, 42, 38), ForeColor = Color.FromArgb(211, 224, 214), WordWrap = false };
     private readonly Label state = new() { Text = "Подготовка…", AutoSize = false, Height = 42, Font = new Font("Segoe UI Semibold", 15), Dock = DockStyle.Top, ForeColor = Color.FromArgb(17, 119, 113), Padding = new Padding(12, 8, 0, 0) };
     private readonly Label coordinates = new() { Text = "X   0.000 мм\nY   0.000 мм", Height = 66, Dock = DockStyle.Top, Font = new Font("Consolas", 15), Padding = new Padding(14, 8, 0, 0) };
-    private readonly Label metrics = new() { Height = 100, Dock = DockStyle.Top, Font = new Font("Segoe UI", 10), Padding = new Padding(14, 4, 0, 0) };
+    private readonly Label metrics = new() { Height = 120, Dock = DockStyle.Top, Font = new Font("Segoe UI", 10), Padding = new Padding(14, 4, 0, 0) };
     private readonly Label designInfo = new() { Height = 98, Dock = DockStyle.Top, Padding = new Padding(14, 8, 0, 0), Font = new Font("Segoe UI", 9) };
     private readonly Label fileLabel = new() { AutoSize = true, ForeColor = Color.FromArgb(169, 194, 179), Font = new Font("Segoe UI", 9), Dock = DockStyle.Bottom, Padding = new Padding(20, 0, 0, 9) };
     private readonly ToolStripStatusLabel footer = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft, Text = "Настоящая прошивка ARM · модель механики" };
@@ -49,7 +49,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.4.2 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.4.3 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -85,7 +85,7 @@ internal sealed class MainForm : Form
         body.ColumnStyles.Add(new(SizeType.Absolute, 226)); body.ColumnStyles.Add(new(SizeType.Percent, 100)); body.ColumnStyles.Add(new(SizeType.Absolute, 460));
         layout.Controls.Add(body, 0, 2);
         var side = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
-        var info = new Panel { Height = 205, Dock = DockStyle.Top }; info.Controls.Add(metrics); info.Controls.Add(coordinates); info.Controls.Add(state);
+        var info = new Panel { Height = 225, Dock = DockStyle.Top }; info.Controls.Add(metrics); info.Controls.Add(coordinates); info.Controls.Add(state);
         var mechanics = new Panel { Height = 120, Dock = DockStyle.Top, Padding = new Padding(14, 6, 14, 6) };
         mechanics.Controls.Add(hardwareButton);
         var modeRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 66 };
@@ -409,6 +409,12 @@ internal sealed class MainForm : Form
         var x = s.GetProperty("x").GetDouble(); var y = s.GetProperty("y").GetDouble(); var pwm = s.GetProperty("pwm").GetInt32();
         coordinates.Text = $"X {x,8:F3} мм\nY {y,8:F3} мм";
         metrics.Text = $"PWM  {pwm / 10.0:F1}%  ·  {pwm * 0.005:F2} В*\nСтежки  {s.GetProperty("stitches").GetInt32()}    Обрезки  {s.GetProperty("trims").GetInt32()}\nЦиклы иглы  {s.GetProperty("cycles").GetInt32()}\nЧасы прошивки  {s.GetProperty("simSeconds").GetDouble():F1} с";
+        if (s.TryGetProperty("thread", out var threadStage) && document.ThreadNumbers.TryGetValue(threadStage.GetInt32(), out var spool))
+        {
+            metrics.Text += $"\nНить № {spool}";
+            if (firmwareState == 16 && !s.GetProperty("tail").GetBoolean() && document.Lines.ElementAtOrDefault(s.GetProperty("line").GetInt32())?.Trim() == "M6")
+                state.Text = $"Смена нити № {spool}";
+        }
         needle.Phase = s.GetProperty("phase").GetDouble(); needle.Down = s.GetProperty("needleDown").GetBoolean(); needle.Motor = s.GetProperty("motor").GetBoolean();
         needle.Lamp = s.GetProperty("lamp").GetBoolean(); needle.Tail = s.GetProperty("tail").GetBoolean(); needle.Invalidate();
         canvas.Position = new(x, y); canvas.NeedleDown = needle.Down; canvas.ActiveLine = s.GetProperty("line").GetInt32(); canvas.Invalidate();

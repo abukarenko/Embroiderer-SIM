@@ -21,7 +21,14 @@ internal static class Program
         closeDialog.Tick += (_,_) =>
         {
             var modal = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f != form && f.Text.StartsWith("Область "));
-            if (modal is not null) { modal.Opacity = 0; dialogs++; modal.DialogResult = DialogResult.OK; }
+            if (modal is not null)
+            {
+                modal.Opacity = 0; dialogs++;
+                IEnumerable<Control> All(Control c) => c.Controls.Cast<Control>().SelectMany(x => new[] {x}.Concat(All(x)));
+                foreach (var box in All(modal).OfType<ComboBox>().Where(b => b.Items.Count > 0 && b.Items[0] is EmbroideryThread)) box.SelectedIndex = box.Items.Count-1;
+                using (var bitmap = new Bitmap(modal.Width,modal.Height)) { modal.DrawToBitmap(bitmap,new Rectangle(0,0,modal.Width,modal.Height)); bitmap.Save(Path.Combine(root,"artifacts","thread-style-043.png")); }
+                All(modal).OfType<Button>().First(b => b.Text == "Применить").PerformClick();
+            }
         };
         form.Shown += async (_,_) =>
         {
@@ -46,6 +53,16 @@ internal static class Program
                 var tabs = Descendants(form).OfType<TabControl>().First(t => t.TabPages.Cast<TabPage>().Any(p => p.Text == "Траектории"));
                 tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().First(p => p.Text == "Траектории");
                 using (var bitmap = new Bitmap(form.Width,form.Height)) { form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height)); bitmap.Save(Path.Combine(root,"artifacts","trajectories-042.png")); }
+                var setColor = type.GetMethod("SetThreadColor",flags)!;
+                setColor.Invoke(form,[null,0x123456]);
+                await Task.Delay(700);
+                var paletteArtwork = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(form)!;
+                var newThread = paletteArtwork.Threads!.Last();
+                if (newThread.Rgb != 0x123456) throw new Exception("New spool not added");
+                setColor.Invoke(form,[newThread.Number,0x345678]);
+                await Task.Delay(700);
+                tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().First(p => p.Text == "Нити");
+                using (var bitmap = new Bitmap(form.Width,form.Height)) { form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height)); bitmap.Save(Path.Combine(root,"artifacts","threads-043.png")); }
                 Console.WriteLine("Trajectory checkbox and disabled path highlight passed");
                 var edit = type.GetMethod("EditRegion",flags)!;
                 var menu = (ContextMenuStrip)type.GetField("regionMenu",flags)!.GetValue(form)!;
@@ -62,6 +79,10 @@ internal static class Program
                 }
                 var afterStyle = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(form)!;
                 if (afterStyle.TrajectoryEnabled?[pathId] != false) throw new Exception("Applying region properties restored excluded boundary");
+                if (afterStyle.Regions!.First(r => r.Id == 1).Style.FillThread != newThread.Number || afterStyle.Regions!.First(r => r.Id == 1).Style.OutlineThread != newThread.Number)
+                    throw new Exception("Selected spool numbers not applied to region");
+                if (TrajectoryPlanner.Build(afterStyle,new(Mode:EmbroideryMode.Tatami)).Where(p => p.RegionId == 1).Any(p => p.Rgb != 0x345678))
+                    throw new Exception("Assigned spool color not used");
                 if (dialogs!=3) throw new Exception($"Expected 3 property dialogs, got {dialogs}");
                 Console.WriteLine("Region context menu: close/reopen and apply properties 3 times passed");
             }

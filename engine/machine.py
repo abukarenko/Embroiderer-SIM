@@ -453,7 +453,7 @@ class FirmwareMachine:
         return {"type": "state", "status": status, "state": state, "tail": tail, "waiting": waiting,
                 "x": x, "y": y, "pwm": self.get32(0x40012C34), "motor": bool(self.byte("embroidery_motor_enabled")),
                 "needleDown": self.needle_down, "phase": self.needle_phase, "needleMode": self.needle_mode,
-                "cycles": self.needle_cycles, "stitches": self.stitches, "trims": self.trim_count,
+                "cycles": self.needle_cycles, "stitches": self.stitches, "thread": self.color, "trims": self.trim_count,
                 "lamp": bool(self.get32(self.GPIOC + 12) & 64), "line": self.current_line, "ack": self.ack_line,
                 "total": len(self.lines), "sent": self.next_line, "running": self.running, "finished": self.finished,
                 "simSeconds": self.now / 1_000_000, "variant": self.variant, "settings": {**self.reported_settings, **profile},

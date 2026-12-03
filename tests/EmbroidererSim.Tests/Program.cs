@@ -106,9 +106,10 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     Check(colors.Regions is null && colors.Contours.Count == 12, "Repair leaves original unchanged");
     var palette = new[] { 0xffff00, 0x00b5e4, 0xff0000, 0x92d050, 0x7030a0, 0xffc000 };
     repaired = repaired with { Regions = repaired.Regions!.Select((r, i) => r with { Style = new(palette[i % palette.Length], 0x111111, (TatamiPattern)(i % 4), 15 * (i % 6), .6, true, true) }).ToList() };
+    repaired = ThreadPalette.Ensure(repaired);
     var regionGenerated = EmbroideryGenerator.Generate(repaired, new(Scale: .5, X: 3, Y: 4, Mode: EmbroideryMode.Tatami, StitchLength: 3));
     var plan = DesignDocument.Parse(regionGenerated.Gcode);
-    Check(plan.Stitches == regionGenerated.StitchCount && plan.ThreadColors.Count >= 12, "Thread metadata and paths retained");
+    Check(plan.Stitches == regionGenerated.StitchCount && plan.ThreadColors.Count == 7, "Six fill spools and one outline spool replace repeated per-region changes");
     Check(plan.Segments.Where(s => !s.Jump).All(s => s.From.DistanceTo(s.To) <= 3.000001), "Regional stitch length bound");
     Check(regionGenerated.Gcode.Contains("M6") && plan.ThreadColors.Values.Contains(0x111111), "Separate outline thread and M6");
     foreach (var region in regionGenerated.Artwork.Regions!)
@@ -150,6 +151,23 @@ if (args.Length >= 2 && args[0] == "--test-regions")
 
     var open = RegionTopology.Repair(new([Box(0,0,4,4),new([new(6,0),new(8,0)],"test",false)],[],"mm"));
     Check(open.Contours.Any(c => !c.Closed), "Open leftovers preserved");
+    var numbered = ThreadPalette.Ensure(touching);
+    numbered = numbered with { Threads = [new(1,0xff0000),new(2,0x000000),new(3,0xff0000)],
+        Regions = numbered.Regions!.Select((r,i) => r with { Style = r.Style with { FillThread = i==0 ? 1 : 3, OutlineThread = 2, Fill = true, Outline = true } }).ToList() };
+    var numberedPlan = DesignDocument.Parse(EmbroideryGenerator.Generate(numbered,pathOptions).Gcode);
+    Check(numberedPlan.ThreadNumbers.OrderBy(p => p.Key).Select(p => p.Value).SequenceEqual(new[] {1,3,2}), "Different spool numbers stay distinct even with identical RGB; fills precede outlines");
+    Check(numberedPlan.ThreadColors[0] == numberedPlan.ThreadColors[1], "Separate same-color spools retain their colors");
+    var schedule = ThreadPalette.Schedule(TrajectoryPlanner.Build(numbered,pathOptions));
+    Check(!schedule.SkipWhile(p => p.Fill).Any(p => p.Fill), "All fills before all outlines");
+    var shared = numbered with { Regions = numbered.Regions.Select(r => r with { Style = r.Style with { OutlineThread = 1 } }).ToList() };
+    var sharedPlan = DesignDocument.Parse(EmbroideryGenerator.Generate(shared,pathOptions).Gcode);
+    Check(sharedPlan.ThreadNumbers.OrderBy(p => p.Key).Select(p => p.Value).SequenceEqual(new[] {3,1}), "Common thread joins fill and outline stages without another M6");
+    var recolored = shared with { Threads = shared.Threads!.Select(t => t.Number == 1 ? t with { Rgb = 0x0000ff } : t).ToList() };
+    Check(TrajectoryPlanner.Build(recolored,pathOptions).Where(p => p.ThreadNumber == 1).All(p => p.Rgb == 0x0000ff), "Palette recolor updates every assigned trajectory");
+    var scaledThreads = EmbroideryGenerator.Transform(recolored,pathOptions with { Scale = 2 });
+    Check(scaledThreads.Threads!.SequenceEqual(recolored.Threads!), "Transform preserves spool catalog");
+    var disabledThread = numbered with { TrajectoryEnabled = TrajectoryPlanner.Build(numbered,pathOptions).Where(p => p.ThreadNumber == 3).ToDictionary(p => p.Id,p => false) };
+    Check(!DesignDocument.Parse(EmbroideryGenerator.Generate(disabledThread,pathOptions).Gcode).ThreadNumbers.Values.Contains(3), "Unused disabled spool causes no thread change");
     var fillPolygons = regionGenerated.Artwork.Regions!.ToDictionary(r => r.Id, r => polyFactory.CreatePolygon(
         polyFactory.CreateLinearRing(r.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()),
         r.Rings.Skip(1).Select(h => polyFactory.CreateLinearRing(h.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray())).ToArray()).Buffer(.002));
@@ -170,8 +188,8 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     if (args.Length > 2)
     {
         await File.WriteAllTextAsync(args[2],regionGenerated.Gcode);
-        var mini = RegionTopology.Repair(new([Box(0,0,2,2),Box(3,0,5,2)],[],"mm"));
-        mini = mini with { Regions = mini.Regions!.Select((r,i) => r with { Style = new(i == 0 ? 0xff0000 : 0x00bb00,0x111111,Fill:true,Outline:true) }).ToList() };
+        var mini = RegionTopology.Repair(new([Box(0,0,2,2),Box(3,0,5,2),Box(6,0,8,2)],[],"mm"));
+        mini = mini with { Regions = mini.Regions!.Select((r,i) => r with { Style = new(i < 2 ? 0xff0000 : 0x00bb00,0x111111,Fill:true,Outline:true) }).ToList() };
         var miniResult = EmbroideryGenerator.Generate(mini,new(Mode:EmbroideryMode.Tatami, RowSpacing:1, StitchLength:1));
         await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[2])!,"regions-mini.ngc"),miniResult.Gcode);
     }

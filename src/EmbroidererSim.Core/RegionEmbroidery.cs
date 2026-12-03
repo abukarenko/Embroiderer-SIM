@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace EmbroidererSim.Core;
 
@@ -9,18 +9,20 @@ public static class RegionEmbroidery
     public const int DefaultOutline = 0x243D36;
     public static ImportResult Generate(VectorArtwork artwork, ImportOptions options)
     {
+        artwork = ThreadPalette.Ensure(artwork);
         var output = new StringBuilder("(DXF regions embroidery)\nG21G90G94\nM100\nM5\n");
         var warnings = artwork.Warnings.ToList();
-        int? color = null; int stitches = 0, sections = 0;
-        void Append(ImportResult result, int rgb, string label, string pathId, bool continuous = false)
+        int? activeThread = null; int stitches = 0, sections = 0;
+        void Append(ImportResult result, int rgb, int threadNumber, string label, string pathId, bool continuous = false)
         {
-            if (color != rgb)
+            if (activeThread != threadNumber)
             {
-                if (color is not null) output.AppendLine("M6");
+                if (activeThread is not null) output.AppendLine("M6");
+                output.AppendLine($"(NEEDLE {threadNumber})");
                 output.AppendLine($"(THREAD #{rgb & 0xffffff:X6})");
             }
-            else if (sections > 0 && options.TrimBetween && !continuous) output.AppendLine("M8");
-            color = rgb; output.AppendLine($"(PATH {pathId})"); output.AppendLine($"({label})");
+            else if (sections > 0 && !continuous) output.AppendLine("M8");
+            activeThread = threadNumber; output.AppendLine($"(PATH {pathId})"); output.AppendLine($"({label})");
             foreach (var line in result.Gcode.Replace("\r", "").Split('\n'))
                 if (line.Length > 0 && line is not ("M30" or "M100" or "M5" or "G21G90G94") &&
                     !(continuous && (line.StartsWith("G0") || line.StartsWith("M3") || line.StartsWith("G1F")))) output.AppendLine(line);
@@ -32,29 +34,29 @@ public static class RegionEmbroidery
         var identity = options with { Scale = 1, Rotation = 0, X = 0, Y = 0, Anchor = ImportAnchor.DrawingOrigin, MirrorX = false, JoinEndpoints = false };
         var regions = artwork.Regions!.ToDictionary(r => r.Id);
         EmbroideryTrajectory? previous = null;
-        foreach (var trajectory in TrajectoryPlanner.Build(artwork, options).Where(t => t.Enabled))
+        foreach (var trajectory in ThreadPalette.Schedule(TrajectoryPlanner.Build(artwork, options)))
         {
             if (trajectory.RegionId == 0)
             {
                 Append(EmbroideryGenerator.Generate(artwork with { Contours = [new(trajectory.Points,"Линия",false)], Regions = null, Warnings = [] },
-                    identity with { Mode = EmbroideryMode.Outline }), trajectory.Rgb, "Open lines", trajectory.Id);
+                    identity with { Mode = EmbroideryMode.Outline }), trajectory.Rgb, trajectory.ThreadNumber, "Open lines", trajectory.Id);
                 previous = trajectory; continue;
             }
             bool continuous = !trajectory.Fill && previous is { Fill: false } && previous.RegionId == trajectory.RegionId &&
-                previous.Rgb == trajectory.Rgb && previous.Points[^1].DistanceTo(trajectory.Points[0]) < .000001;
+                previous.ThreadNumber == trajectory.ThreadNumber && previous.Points[^1].DistanceTo(trajectory.Points[0]) < .000001;
             var region = regions[trajectory.RegionId];
             var style = region.Style;
             var settings = identity with { Pattern = style.Pattern ?? options.Pattern,
                 FillAngle = style.Angle ?? options.FillAngle, RowSpacing = style.Spacing ?? options.RowSpacing, OutlineAfter = false };
             var local = artwork with { Contours = region.Rings, Regions = null, Warnings = [] };
             if (trajectory.Fill)
-                Append(TatamiFill.Generate(local, settings), trajectory.Rgb, $"Region {region.Id} fill", trajectory.Id);
+                Append(TatamiFill.Generate(local, settings), trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} fill", trajectory.Id);
             else
             {
                 if (trajectory.Points.Select(p => new PointMm(Math.Round(p.X,3),Math.Round(p.Y,3))).Distinct().Count() < 2)
                 { warnings.Add($"Обводка {trajectory.Id} меньше точности G-code (0,001 мм), пропущена."); continue; }
                 Append(EmbroideryGenerator.Generate(local with { Contours = [new(trajectory.Points, "Обводка", false)] }, settings with { Mode = EmbroideryMode.Outline }),
-                    trajectory.Rgb, $"Region {region.Id} outline", trajectory.Id, continuous);
+                    trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} outline", trajectory.Id, continuous);
             }
             previous = trajectory;
         }

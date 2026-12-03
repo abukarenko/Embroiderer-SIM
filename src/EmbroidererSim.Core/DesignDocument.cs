@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace EmbroidererSim.Core;
@@ -15,6 +15,7 @@ public sealed record StitchSegment(PointMm From, PointMm To, bool Jump, int Thre
 /// Future drawing/import tools can create geometry without depending on the UI.</summary>
 public sealed class DesignDocument
 {
+    public IReadOnlyDictionary<int, int> ThreadNumbers { get; }
     public IReadOnlyDictionary<int, int> ThreadColors { get; }
     public string Source { get; }
     public IReadOnlyList<StitchSegment> Segments { get; }
@@ -29,11 +30,12 @@ public sealed class DesignDocument
     public int Stitches => Segments.Count(s => !s.Jump);
     public double ThreadLength => Segments.Where(s => !s.Jump).Sum(s => s.From.DistanceTo(s.To));
 
-    private DesignDocument(string source, List<StitchSegment> segments, List<string> warnings, Dictionary<int,int> colors)
-    { ThreadColors = colors; Source = source; Lines = source.Replace("\r", "").Split('\n'); Segments = segments; Warnings = warnings; }
+    private DesignDocument(string source, List<StitchSegment> segments, List<string> warnings, Dictionary<int,int> colors, Dictionary<int,int> numbers)
+    { ThreadNumbers = numbers; ThreadColors = colors; Source = source; Lines = source.Replace("\r", "").Split('\n'); Segments = segments; Warnings = warnings; }
 
     public static DesignDocument Parse(string source)
     {
+        var numbers = new Dictionary<int,int>();
         var colors = new Dictionary<int,int>();
         var segments = new List<StitchSegment>();
         var warnings = new List<string>();
@@ -49,6 +51,8 @@ public sealed class DesignDocument
         {
             var pathMatch = Regex.Match(lines[index], @"^\(PATH ([A-Z0-9:]+)\)$");
             if (pathMatch.Success) pathId = pathMatch.Groups[1].Value;
+            var numberMatch = Regex.Match(lines[index], @"^\(NEEDLE (\d+)\)$");
+            if (numberMatch.Success) numbers[thread] = int.Parse(numberMatch.Groups[1].Value, CultureInfo.InvariantCulture);
             var colorMatch = Regex.Match(lines[index], @"\(THREAD #([0-9A-Fa-f]{6})\)");
             if (colorMatch.Success) colors[thread] = int.Parse(colorMatch.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             var line = Regex.Replace(lines[index].Split(';')[0], @"\([^)]*\)", "").ToUpperInvariant();
@@ -81,6 +85,6 @@ public sealed class DesignDocument
             if (position.DistanceTo(target) > 0.00001) segments.Add(new(position, target, motion == 0, thread, index, pathId));
             position = target;
         }
-        return new(source, segments, warnings, colors);
+        return new(source, segments, warnings, colors, numbers);
     }
 }

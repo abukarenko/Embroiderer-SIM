@@ -1,7 +1,7 @@
-namespace EmbroidererSim.Core;
+﻿namespace EmbroidererSim.Core;
 
 public sealed record EmbroideryTrajectory(string Id, int RegionId, bool Fill, string Name,
-    IReadOnlyList<PointMm> Points, int Rgb, bool Enabled);
+    IReadOnlyList<PointMm> Points, int Rgb, bool Enabled, int ThreadNumber = 0);
 
 public static class TrajectoryPlanner
 {
@@ -18,6 +18,7 @@ public static class TrajectoryPlanner
     }
     public static IReadOnlyList<EmbroideryTrajectory> Build(VectorArtwork artwork, ImportOptions options)
     {
+        artwork = ThreadPalette.Ensure(artwork);
         var regions = artwork.Regions ?? [];
         var owners = new Dictionary<Edge, HashSet<int>>();
         foreach (var r in regions) foreach (var ring in r.Rings)
@@ -32,8 +33,8 @@ public static class TrajectoryPlanner
         foreach (var region in regions)
         {
             string fillId = $"R{region.Id}:F";
-            result.Add(new(fillId, region.Id, true, "Заливка", [], region.Style.FillRgb ?? RegionEmbroidery.DefaultFill,
-                Enabled(fillId, region.Style.Fill ?? options.Mode == EmbroideryMode.Tatami)));
+            result.Add(new(fillId, region.Id, true, "Заливка", [], ThreadPalette.Color(artwork, region.Style.FillThread!.Value),
+                Enabled(fillId, region.Style.Fill ?? options.Mode == EmbroideryMode.Tatami), region.Style.FillThread.Value));
             int part = 0;
             foreach (var ring in region.Rings)
             {
@@ -52,8 +53,8 @@ public static class TrajectoryPlanner
                     if (step != n - 1 && groups[i] == groups[(i + 1) % n]) continue;
                     string id = $"R{region.Id}:O{++part}";
                     result.Add(new(id, region.Id, false, $"Обводка {part}", chain.ToArray(),
-                        region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline,
-                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter))));
+                        ThreadPalette.Color(artwork, region.Style.OutlineThread!.Value),
+                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), region.Style.OutlineThread.Value));
                     chain = [points[(i + 1) % n]];
                 }
             }
@@ -62,7 +63,7 @@ public static class TrajectoryPlanner
         foreach (var line in artwork.Contours.Where(c => !c.Closed))
         {
             string id = $"L{++openIndex}";
-            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, line.OutlineRgb ?? RegionEmbroidery.DefaultOutline, Enabled(id, true)));
+            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, ThreadPalette.Color(artwork, line.OutlineThread!.Value), Enabled(id, true), line.OutlineThread.Value));
         }
         return result;
     }
