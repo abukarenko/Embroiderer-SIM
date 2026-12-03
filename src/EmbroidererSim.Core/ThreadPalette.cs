@@ -4,7 +4,7 @@ public sealed record EmbroideryThread(int Number, int Rgb);
 
 public static class ThreadPalette
 {
-    public static int Color(VectorArtwork artwork, int number) => artwork.Threads!.First(t => t.Number == number).Rgb;
+    public static int Color(VectorArtwork artwork, int? number) => artwork.Threads?.FirstOrDefault(t => t.Number == number)?.Rgb ?? 0x999999;
 
     // Legacy RGB drawings acquire numbers without changing their appearance.
     public static VectorArtwork Ensure(VectorArtwork artwork)
@@ -12,22 +12,30 @@ public static class ThreadPalette
         var threads = artwork.Threads?.ToList() ?? [];
         if (threads.Any(t => t.Number <= 0 || t.Rgb < 0 || t.Rgb > 0xffffff) || threads.Select(t => t.Number).Distinct().Count() != threads.Count)
             throw new ArgumentException("Номера нитей должны быть положительными и уникальными, цвета — RGB.");
-        int Assign(int? number, int rgb)
+        int? Assign(int? number, int rgb)
         {
             if (number is not null && threads.Any(t => t.Number == number)) return number.Value;
             var existing = threads.FirstOrDefault(t => t.Rgb == rgb);
             if (existing is not null) return existing.Number;
+            if (artwork.Threads is not null)
+                return threads.OrderBy(t => Distance(t.Rgb,rgb)).ThenBy(t => t.Number).FirstOrDefault()?.Number;
             int next = threads.Select(t => t.Number).DefaultIfEmpty(0).Max() + 1;
             threads.Add(new(next, rgb)); return next;
         }
-        var regions = artwork.Regions?.Select(r => r with { Style = r.Style with
+        var regions = artwork.Regions?.Select(r =>
         {
-            FillThread = Assign(r.Style.FillThread, r.Style.FillRgb ?? RegionEmbroidery.DefaultFill),
-            OutlineThread = Assign(r.Style.OutlineThread, r.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline)
-        }}).ToList();
+            var fill = Assign(r.Style.FillThread,r.Style.FillRgb ?? RegionEmbroidery.DefaultFill);
+            var outline = Assign(r.Style.OutlineThread,r.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline);
+            return r with { Style = r.Style with { FillThread = fill, OutlineThread = outline,
+                FillRgb = threads.FirstOrDefault(t => t.Number == fill)?.Rgb ?? r.Style.FillRgb,
+                OutlineRgb = threads.FirstOrDefault(t => t.Number == outline)?.Rgb ?? r.Style.OutlineRgb } };
+        }).ToList();
         var contours = artwork.Contours.Select(c => c.Closed ? c : c with { OutlineThread = Assign(c.OutlineThread, c.OutlineRgb ?? RegionEmbroidery.DefaultOutline) }).ToList();
         return artwork with { Regions = regions, Threads = threads, Contours = contours };
     }
+
+    private static int Distance(int a, int b) =>
+        (int)(Math.Pow((a >> 16 & 255)-(b >> 16 & 255),2) + Math.Pow((a >> 8 & 255)-(b >> 8 & 255),2) + Math.Pow((a & 255)-(b & 255),2));
 
     // Two global stages guarantee that every contour is above every fill.
     // Sharing the last fill spool with the first outline group saves one change.

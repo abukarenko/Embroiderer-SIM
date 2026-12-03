@@ -46,7 +46,7 @@ internal sealed class RegionStyleDialog : Form
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
         var ok = new Button { Text = "Применить", AutoSize = true }; var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, AutoSize = true };
         buttons.Controls.Add(ok); buttons.Controls.Add(cancel); table.Controls.Add(buttons, 0, table.RowCount++); table.SetColumnSpan(buttons, 2);
-        ok.Click += (_, _) => { Result = new(((EmbroideryThread)fillThread.SelectedItem!).Rgb, ((EmbroideryThread)outlineThread.SelectedItem!).Rgb, (TatamiPattern)pattern.SelectedIndex, (double)angle.Value, (double)spacing.Value, fill.Checked, outline.Checked, ((EmbroideryThread)fillThread.SelectedItem!).Number, ((EmbroideryThread)outlineThread.SelectedItem!).Number); DialogResult = DialogResult.OK; };
+        ok.Click += (_, _) => { Result = new(((EmbroideryThread)fillThread.SelectedItem!).Rgb, ((EmbroideryThread)outlineThread.SelectedItem!).Rgb, region.Style.Pattern is null && pattern.SelectedIndex == (int)defaults.Pattern ? null : (TatamiPattern)pattern.SelectedIndex, region.Style.Angle is null && (double)angle.Value == defaults.FillAngle ? null : (double)angle.Value, region.Style.Spacing is null && (double)spacing.Value == defaults.RowSpacing ? null : (double)spacing.Value, fill.Checked, outline.Checked, ((EmbroideryThread)fillThread.SelectedItem!).Number, ((EmbroideryThread)outlineThread.SelectedItem!).Number); DialogResult = DialogResult.OK; };
         AcceptButton = ok; CancelButton = cancel;
     }
 }

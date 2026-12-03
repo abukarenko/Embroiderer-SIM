@@ -10,6 +10,7 @@ public static class RegionEmbroidery
     public static ImportResult Generate(VectorArtwork artwork, ImportOptions options)
     {
         artwork = ThreadPalette.Ensure(artwork);
+        if (artwork.Threads!.Count == 0) throw new ArgumentException("Добавьте нить на вкладке «Нити» и назначьте её траекториям.");
         var output = new StringBuilder("(DXF regions embroidery)\nG21G90G94\nM100\nM5\n");
         var warnings = artwork.Warnings.ToList();
         int? activeThread = null; int stitches = 0, sections = 0;

@@ -159,7 +159,7 @@ public static class EmbroideryGenerator
         var transformed = Transform(input, options);
         if (transformed.Contours.SelectMany(c => c.Points).Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || Math.Abs(p.X) > 1e6 || Math.Abs(p.Y) > 1e6))
             throw new ArgumentException("Рисунок выходит за допустимый диапазон координат");
-        if (transformed.Regions is { Count: > 0 }) return RegionEmbroidery.Generate(transformed, options);
+        if (transformed.Regions is not null) return RegionEmbroidery.Generate(transformed, options);
         var contours = options.JoinEndpoints ? Join(transformed.Contours) : transformed.Contours;
         if (options.Mode == EmbroideryMode.Tatami)
             return TatamiFill.Generate(transformed with { Contours = contours }, options);

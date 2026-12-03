@@ -33,8 +33,8 @@ public static class TrajectoryPlanner
         foreach (var region in regions)
         {
             string fillId = $"R{region.Id}:F";
-            result.Add(new(fillId, region.Id, true, "Заливка", [], ThreadPalette.Color(artwork, region.Style.FillThread!.Value),
-                Enabled(fillId, region.Style.Fill ?? options.Mode == EmbroideryMode.Tatami), region.Style.FillThread.Value));
+            result.Add(new(fillId, region.Id, true, "Заливка", [], ThreadPalette.Color(artwork, region.Style.FillThread),
+                Enabled(fillId, region.Style.Fill ?? options.Mode == EmbroideryMode.Tatami), region.Style.FillThread ?? 0));
             int part = 0;
             foreach (var ring in region.Rings)
             {
@@ -53,8 +53,8 @@ public static class TrajectoryPlanner
                     if (step != n - 1 && groups[i] == groups[(i + 1) % n]) continue;
                     string id = $"R{region.Id}:O{++part}";
                     result.Add(new(id, region.Id, false, $"Обводка {part}", chain.ToArray(),
-                        ThreadPalette.Color(artwork, region.Style.OutlineThread!.Value),
-                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), region.Style.OutlineThread.Value));
+                        ThreadPalette.Color(artwork, region.Style.OutlineThread),
+                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), region.Style.OutlineThread ?? 0));
                     chain = [points[(i + 1) % n]];
                 }
             }
@@ -63,7 +63,7 @@ public static class TrajectoryPlanner
         foreach (var line in artwork.Contours.Where(c => !c.Closed))
         {
             string id = $"L{++openIndex}";
-            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, ThreadPalette.Color(artwork, line.OutlineThread!.Value), Enabled(id, true), line.OutlineThread.Value));
+            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, ThreadPalette.Color(artwork, line.OutlineThread), Enabled(id, true), line.OutlineThread ?? 0));
         }
         return result;
     }

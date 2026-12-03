@@ -1,4 +1,4 @@
-namespace EmbroidererSim.Core;
+﻿namespace EmbroidererSim.Core;
 
 /// <summary>Even-odd polygon fill. All lengths and topology are evaluated after the DXF transform.</summary>
 public static class TatamiFill
@@ -153,12 +153,15 @@ public static class TatamiFill
         if ((right - left) / maximum > Limit) throw new ArgumentException("Слишком много стежков в ряду");
         for (var x = first; x < right - Epsilon; x += maximum) points.Add(new(x, y));
         points.Add(new(right, y));
-        // Redistribute short edge stitches instead of dropping them and violating the maximum.
-        if (points.Count > 2 && (points[0].DistanceTo(points[1]) < options.MinimumStitch || points[^2].DistanceTo(points[^1]) < options.MinimumStitch))
+        // Keep the phase grid inside the row: redistributing the entire row erased the pattern.
+        // Only move an edge penetration when there is space; unavoidable short stitches stay visible.
+        var minimum = Math.Min(options.MinimumStitch, maximum);
+        if (points.Count > 2)
         {
-            var length = right - left;
-            var count = (int)Math.Ceiling(length / maximum);
-            points = Enumerable.Range(0, count + 1).Select(i => new PointMm(left + length * i / count, y)).ToList();
+            if (points[1].X-left < minimum && left+minimum < points[2].X-Epsilon)
+                points[1] = new(left+minimum,y);
+            if (right-points[^2].X < minimum && right-minimum > points[^3].X+Epsilon)
+                points[^2] = new(right-minimum,y);
         }
         return points;
     }

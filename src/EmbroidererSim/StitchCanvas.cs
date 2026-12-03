@@ -1,4 +1,4 @@
-using System.Drawing.Drawing2D;
+﻿using System.Drawing.Drawing2D;
 using System.ComponentModel;
 using EmbroidererSim.Core;
 
@@ -29,6 +29,7 @@ internal sealed class StitchCanvas : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<PointMm>? SelectedBoundary { get; set; }
     public event Action<int, Point>? RegionRightClicked;
+    public event Action<int>? RegionClicked;
     private Color ThreadColor(int thread) => Document.ThreadColors.TryGetValue(thread, out var rgb) ? Color.FromArgb(unchecked((int)0xff000000) | rgb) : Threads[thread % Threads.Length];
     public event Action<string>? PointerChanged;
     public event Action<PointMm>? ArtworkDragged;
@@ -38,7 +39,8 @@ internal sealed class StitchCanvas : Control
     public double ShortStitchThreshold { get; set; }
     private double scale = 12;
     private PointF center;
-    private Point mouse;
+    private Point mouse, mouseDown;
+    private bool moved;
     private bool dragging;
     private bool initialFit;
     private bool dragArtwork;
@@ -55,19 +57,20 @@ internal sealed class StitchCanvas : Control
             center = new(center.X + e.X - after.X, center.Y + e.Y - after.Y);
             Invalidate();
         };
-        MouseDown += (_, e) => { Focus(); if (e.Button is MouseButtons.Left or MouseButtons.Middle) { mouse = e.Location; dragging = true; dragArtwork = MoveArtwork && e.Button == MouseButtons.Left; Capture = true; Cursor = Cursors.SizeAll; } };
+        MouseDown += (_, e) => { Focus(); if (e.Button is MouseButtons.Left or MouseButtons.Middle) { mouse = mouseDown = e.Location; moved = false; dragging = true; dragArtwork = MoveArtwork && e.Button == MouseButtons.Left; Capture = true; Cursor = Cursors.SizeAll; } };
         MouseClick += (_, e) =>
         {
-            if (e.Button != MouseButtons.Right || RegionArtwork?.Regions is null) return;
+            if (e.Button is not (MouseButtons.Right or MouseButtons.Left) || e.Button == MouseButtons.Left && moved || RegionArtwork?.Regions is null) return;
             var point = World(e.Location);
             var region = RegionArtwork.Regions.FirstOrDefault(r => RegionTopology.Contains(r, point));
-            if (region is not null) { SelectedRegion = region.Id; Invalidate(); RegionRightClicked?.Invoke(region.Id, e.Location); }
+            if (region is not null) { SelectedRegion = region.Id; Invalidate(); if (e.Button == MouseButtons.Right) RegionRightClicked?.Invoke(region.Id, e.Location); else RegionClicked?.Invoke(region.Id); }
         };
         MouseUp += (_, _) => { dragging = false; Capture = false; Cursor = Cursors.Default; };
         MouseMove += (_, e) =>
         {
-            if (dragging)
+            if (dragging && (moved || Math.Abs(e.X-mouseDown.X) + Math.Abs(e.Y-mouseDown.Y) > 4))
             {
+                moved = true;
                 if (dragArtwork) ArtworkDragged?.Invoke(new((e.X - mouse.X) / scale, (mouse.Y - e.Y) / scale));
                 else center = new(center.X + e.X - mouse.X, center.Y + e.Y - mouse.Y);
                 mouse = e.Location; Invalidate();
@@ -129,9 +132,9 @@ internal sealed class StitchCanvas : Control
             {
                 using var path = new GraphicsPath(FillMode.Alternate);
                 foreach (var ring in region.Rings) if (ring.Points.Count >= 3) path.AddPolygon(ring.Points.Select(ScreenPoint).ToArray());
-                var rgb = region.Style.FillRgb ?? RegionEmbroidery.DefaultFill;
+                var rgb = RegionArtwork.Threads is null ? region.Style.FillRgb ?? RegionEmbroidery.DefaultFill : ThreadPalette.Color(RegionArtwork,region.Style.FillThread);
                 using var brush = new SolidBrush(Color.FromArgb(region.Style.Fill == false ? 8 : 35, Color.FromArgb(unchecked((int)0xff000000) | rgb)));
-                using var edge = new Pen(region.Id == SelectedRegion ? Color.DodgerBlue : Color.FromArgb(unchecked((int)0xff000000) | (region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline)), region.Id == SelectedRegion ? 3 : 1);
+                using var edge = new Pen(region.Id == SelectedRegion ? Color.DodgerBlue : Color.FromArgb(unchecked((int)0xff000000) | (RegionArtwork.Threads is null ? region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline : ThreadPalette.Color(RegionArtwork,region.Style.OutlineThread))), region.Id == SelectedRegion ? 3 : 1);
                 g.FillPath(brush, path); g.DrawPath(edge, path);
             }
         if (ShowPlan)
@@ -161,6 +164,9 @@ internal sealed class StitchCanvas : Control
         }
         else if (SelectedRegion >= 0 && RegionArtwork?.Regions?.FirstOrDefault(r => r.Id == SelectedRegion) is { } selectedRegion)
         {
+            using var selectedPath = new GraphicsPath(FillMode.Alternate);
+            foreach (var ring in selectedRegion.Rings) if (ring.Points.Count >= 3) selectedPath.AddPolygon(ring.Points.Select(ScreenPoint).ToArray());
+            using var selectedFill = new SolidBrush(Color.FromArgb(40,Color.DodgerBlue)); g.FillPath(selectedFill,selectedPath);
             using var selected = new Pen(Color.DodgerBlue, 2.5f);
             foreach (var ring in selectedRegion.Rings) g.DrawLines(selected, ring.Points.Select(ScreenPoint).ToArray());
         }
@@ -174,7 +180,7 @@ internal sealed class StitchCanvas : Control
         g.DrawEllipse(cross, needle.X - 7, needle.Y - 7, 14, 14);
         using var title = new Font("Segoe UI", 9);
         g.DrawString("X / Y · мм", title, label, 14, 12);
-        g.DrawString(MoveArtwork ? "Перетащите рисунок мышью · Средняя кнопка — сдвиг вида · Колесо — масштаб" : "Колесо — масштаб   ·   Перетаскивание — сдвиг   ·   Двойной щелчок — вписать", small, label, 14, Height - 45);
+        g.DrawString(MoveArtwork ? "Перетащите рисунок мышью · Средняя кнопка — сдвиг вида · Колесо — масштаб" : RegionArtwork is not null ? "Клик — выбрать область · Перетаскивание — сдвиг вида · Колесо — масштаб" : "Колесо — масштаб   ·   Перетаскивание — сдвиг   ·   Двойной щелчок — вписать", small, label, 14, Height - 45);
         var barMm = Math.Pow(10, Math.Floor(Math.Log10(90 / scale)));
         var barPx = (float)(barMm * scale);
         g.DrawLine(axis, Width - barPx - 25, 25, Width - 25, 25);

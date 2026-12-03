@@ -168,6 +168,15 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     Check(scaledThreads.Threads!.SequenceEqual(recolored.Threads!), "Transform preserves spool catalog");
     var disabledThread = numbered with { TrajectoryEnabled = TrajectoryPlanner.Build(numbered,pathOptions).Where(p => p.ThreadNumber == 3).ToDictionary(p => p.Id,p => false) };
     Check(!DesignDocument.Parse(EmbroideryGenerator.Generate(disabledThread,pathOptions).Gcode).ThreadNumbers.Values.Contains(3), "Unused disabled spool causes no thread change");
+    var stock = ThreadPalette.Ensure(numbered with { Threads = [new(8,0xffffff)] });
+    Check(stock.Threads!.Count == 1 && stock.Regions!.All(r => r.Style.FillThread == 8 && r.Style.OutlineThread == 8), "Missing spool reassigns within fixed stock; DXF cannot add colors");
+    var emptyStock = ThreadPalette.Ensure(stock with { Threads = [] });
+    Check(emptyStock.Threads!.Count == 0 && TrajectoryPlanner.Build(emptyStock,pathOptions).All(p => p.ThreadNumber == 0), "Deleting last spool keeps empty catalog without resurrection");
+    bool missingStockRejected = false;
+    try { EmbroideryGenerator.Generate(emptyStock,pathOptions); } catch(ArgumentException ex) { missingStockRejected = ex.Message.Contains("Добавьте нить"); }
+    Check(missingStockRejected,"No G-code with empty stock");
+    var replenished = ThreadPalette.Ensure(emptyStock with { Threads = [new(1,0xff0000)] });
+    Check(replenished.Regions!.All(r => r.Style.FillThread == 1 && r.Style.OutlineThread == 1), "Adding first spool repairs unassigned regions");
     var fillPolygons = regionGenerated.Artwork.Regions!.ToDictionary(r => r.Id, r => polyFactory.CreatePolygon(
         polyFactory.CreateLinearRing(r.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()),
         r.Rings.Skip(1).Select(h => polyFactory.CreateLinearRing(h.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray())).ToArray()).Buffer(.002));

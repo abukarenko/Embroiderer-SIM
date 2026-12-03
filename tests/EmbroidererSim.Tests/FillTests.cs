@@ -1,4 +1,4 @@
-using EmbroidererSim.Core;
+﻿using EmbroidererSim.Core;
 
 internal static class FillTests
 {
@@ -64,12 +64,13 @@ internal static class FillTests
         var tiny=Box(30,1.01,.2,.02);var tinyResult=Fill([box,tiny]);
         Check(Stitches(tinyResult).Any(s=>s.To.X>29),"tiny island gets a row");
         Check(tinyResult.Artwork.Warnings.Any(s=>s.Contains("короче")),"unavoidable short stitch warning");
+        string NeedlePoints(ImportResult result) => string.Join(";",Stitches(result).Select(s => s.To));
         var different=new HashSet<string>();
         foreach(var pattern in Enum.GetValues<TatamiPattern>())
-        { var result=Fill([box],Options() with {Pattern=pattern});different.Add(result.Gcode);Coverage(result,[box],3); }
+        { var result=Fill([box],Options() with {Pattern=pattern});different.Add(NeedlePoints(result));Coverage(result,[box],3); }
         Check(different.Count==4,"four patterns produce different penetrations");
-        Check(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7}).Gcode==Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7}).Gcode,"seed deterministic");
-        Check(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7}).Gcode!=Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=8}).Gcode,"seed changes pattern");
+        Check(NeedlePoints(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7}))==NeedlePoints(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7})),"seed deterministic");
+        Check(NeedlePoints(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=7}))!=NeedlePoints(Fill([box],Options() with {Pattern=TatamiPattern.Irregular,Seed=8})),"seed changes pattern");
         var under=Fill([box,hole],Options(12) with {Underlay=true,OutlineAfter=true});
         Coverage(under,[box,hole],3);Check(under.StitchCount>Fill([box,hole],Options(12)).StitchCount,"underlay and outline added");
         var open=new VectorContour([new(20,0),new(22,0)],"open",false);
