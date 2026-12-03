@@ -1,6 +1,7 @@
 """JSON-lines process boundary between the desktop app and ARM simulator."""
 import argparse
 import json
+import math
 from pathlib import Path
 import queue
 import sys
@@ -49,8 +50,10 @@ def main():
             temporary.replace(memory_file)
             saved_memory = current
     speed = 1.0
-    emit({"type": "ready", "version": "0.3.0", "firmware": "0.4.0", "sha256": machine.firmware_hash})
+    emit({"type": "ready", "version": "0.3.1", "firmware": "0.4.0", "sha256": machine.firmware_hash})
     last, next_state = time.perf_counter(), 0.0
+    credit = 0.0
+    rate_wall, rate_sim, actual_rate = last, machine.now, 0.0
     while True:
         try:
             while not commands.empty():
@@ -72,22 +75,41 @@ def main():
                     machine.realtime("~")
                 elif op == "command":
                     machine.command(item["text"])
+                    if item["text"].strip().startswith("$") and "=" in item["text"]:
+                        machine.command("$$")
+                elif op == "settings":
+                    result = machine.apply_settings(item["changes"])
+                    result["request"] = item.get("request")
+                    emit(result)
+                elif op == "override":
+                    machine.realtime(item["command"])
                 elif op == "needle":
                     mode = item["mode"]
                     if mode not in ("auto", "up", "down"):
                         raise ValueError("Некорректный режим датчика")
                     machine.needle_mode = mode
                 elif op == "speed":
-                    speed = max(0.1, min(16, float(item["value"])))
+                    value = float(item["value"])
+                    if not math.isfinite(value) or value not in (0, .25, .5, 1, 2, 4, 8, 16):
+                        raise ValueError("Некорректный масштаб времени")
+                    speed = value
+                    credit = 0
+                    last = time.perf_counter()
                 elif op == "rpm":
-                    machine.max_rpm = max(120, min(3000, float(item["value"])))
+                    value = float(item["value"])
+                    if not math.isfinite(value): raise ValueError("Некорректная скорость модели")
+                    machine.max_rpm = max(120, min(6000, value))
                 elif op == "button":
                     value = machine.get32(machine.GPIOB + 8)
                     machine.put32(machine.GPIOB + 8, value & ~(1 << 14) if item["pressed"] else value | (1 << 14))
                 elif op == "reset":
                     memory = machine.data("EE_Buffer")
                     variant = item.get("variant", machine.variant)
+                    old_rpm, old_needle = machine.max_rpm, machine.needle_mode
                     machine = FirmwareMachine(args.root, variant, memory)
+                    machine.max_rpm, machine.needle_mode = old_rpm, old_needle
+                    credit = 0
+                    rate_wall, rate_sim, actual_rate = time.perf_counter(), machine.now, 0.0
                     emit({"type": "reset", "variant": variant})
                 elif op not in ("load", "invalid"):
                     raise ValueError("Неизвестная операция: " + str(op))
@@ -96,16 +118,31 @@ def main():
         except (ValueError, KeyError) as exc:
             emit({"type": "error", "text": str(exc)})
         now = time.perf_counter()
-        elapsed = min(0.03, now - last)
+        elapsed = max(0, now - last)
         last = now
-        machine.advance(max(0.5, min(20, elapsed * 1000 * speed)))
+        # Accumulate requested virtual time instead of dropping it at a 20 ms cap.
+        # Bound backlog and wall-time work so control commands remain responsive.
+        credit = min(250, credit + elapsed * 1000 * speed) if speed else 20
+        work_deadline = now + .015
+        while credit >= .5:
+            amount = min(5, credit)
+            machine.advance(amount)
+            credit -= amount
+            if time.perf_counter() >= work_deadline: break
         for event in machine.drain_events():
             emit(event)
+        now = time.perf_counter()
+        if now - rate_wall >= .5:
+            actual_rate = max(0, (machine.now - rate_sim) / 1_000_000 / (now - rate_wall))
+            rate_wall, rate_sim = now, machine.now
         if now >= next_state:
-            emit(machine.snapshot())
+            state = machine.snapshot()
+            state.update({"requestedSpeed": speed, "actualSpeed": actual_rate})
+            emit(state)
             save_memory()
             next_state = now + 0.05
-        time.sleep(0.001)
+        if speed and credit < .5: time.sleep(.001)
+
 
 
 if __name__ == "__main__":

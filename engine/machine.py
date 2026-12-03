@@ -8,6 +8,7 @@ from collections import deque
 from pathlib import Path
 import hashlib
 import math
+import re
 import struct
 
 from elftools.elf.elffile import ELFFile
@@ -44,6 +45,9 @@ class FirmwareMachine:
         self.manual_queue = deque()
         self.manual_outstanding = False
         self.events = []
+        self.reported_settings = {}
+        self.manual_active = None
+        self.manual_result = None
         self.serial_partial = ""
         self.lines = []
         self.next_line = 0
@@ -78,8 +82,8 @@ class FirmwareMachine:
         # initialization preceding it is outside this virtual machine).
         for _ in range(16):
             self._cpu(4000)
-        self.rx.extend(b"$X\n")
-        for _ in range(4):
+        self.rx.extend(b"$X\n$$\n")
+        for _ in range(32):
             self._cpu(4000)
         self._update_inputs()
         self.yield_enabled = True
@@ -128,10 +132,14 @@ class FirmwareMachine:
         if char == "\n":
             text = self.serial_partial.strip()
             self.serial_partial = ""
+            match = re.fullmatch(r"\$(\d+)=([-+0-9.eE]+)", text)
+            if match:
+                self.reported_settings[match[1]] = float(match[2])
             if text:
                 self.events.append({"type": "serial", "text": text, "line": self.current_line})
             if text == "ok" or text.startswith("error:"):
                 if self.manual_outstanding:
+                    self.manual_result = (self.manual_active, text)
                     self.manual_outstanding = False
                 elif self.outstanding:
                     self.ack_line = self.current_line
@@ -173,7 +181,8 @@ class FirmwareMachine:
             return
         if self.manual_queue:
             self.manual_outstanding = True
-            self.rx.extend(self.manual_queue.popleft().encode("ascii") + b"\n")
+            self.manual_active = self.manual_queue.popleft()
+            self.rx.extend(self.manual_active.encode("ascii") + b"\n")
             return
         if not self.running or self.outstanding or self.failed:
             return
@@ -295,11 +304,63 @@ class FirmwareMachine:
         return tuple(steps[i] / max(0.001, scale[i]) for i in (0, 1))
 
     def realtime(self, text):
-        flags = {"!": 8, "~": 2, "?": 1}
-        if text not in flags:
+        codes = {"!": 0x21, "~": 0x7e, "?": 0x3f,
+                 "feed_reset": 0x90, "feed_plus10": 0x91, "feed_minus10": 0x92,
+                 "feed_plus1": 0x93, "feed_minus1": 0x94,
+                 "spindle_reset": 0x99, "spindle_plus10": 0x9a, "spindle_minus10": 0x9b,
+                 "spindle_plus1": 0x9c, "spindle_minus1": 0x9d}
+        if text not in codes:
             raise ValueError("Unsupported realtime command")
-        address = self.symbols["sys_rt_exec_state"]
-        self.uc.mem_write(address, bytes([self.byte("sys_rt_exec_state") | flags[text]]))
+        # Inject an actual USB receive byte; the firmware owns override flags and limits.
+        context = self.uc.context_save()
+        try:
+            self.uc.mem_write(0x2000FF00, bytes([codes[text]]))
+            self.uc.reg_write(UC_ARM_REG_R0, 0x2000FF00)
+            self.uc.reg_write(UC_ARM_REG_R1, 1)
+            self.uc.reg_write(UC_ARM_REG_SP, 0x2000F000)
+            self.uc.reg_write(UC_ARM_REG_LR, self.SENTINEL | 1)
+            self.uc.emu_start(self.symbols["grbl_serial_receive"] | 1, self.SENTINEL, count=50000)
+            if self.uc.reg_read(UC_ARM_REG_PC) != self.SENTINEL:
+                raise RuntimeError("Realtime receive exceeded instruction budget")
+        finally:
+            self.uc.context_restore(context)
+
+    def apply_settings(self, changes):
+        if self.running or self.outstanding or self.byte("sys") != 0 or self.byte("embroidery_motor_enabled") or self.byte("embroidery_waiting"):
+            raise ValueError("Настройки GRBL записываются после завершения файла или сброса, при остановленном приводе")
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("Нет изменённых настроек")
+        commands = []
+        for key, value in changes.items():
+            if str(key) not in self.reported_settings or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError("Некорректная настройка $" + str(key))
+            if int(key) >= 100 and value <= 0:
+                raise ValueError("Параметры осей должны быть больше нуля")
+            commands.append((str(key), "$" + str(key) + "=" + format(value, ".9g")))
+        def execute(line):
+            self.manual_result = None
+            self.command(line)
+            for _ in range(200):
+                self.advance(2)
+                if self.manual_result is not None and self.manual_result[0] == line:
+                    return self.manual_result[1]
+            raise ValueError("Нет подтверждения прошивки для " + line)
+        # Finish any already accepted terminal command before the batch.
+        for _ in range(200):
+            if not self.manual_outstanding and not self.manual_queue and not self.rx: break
+            self.advance(2)
+        else: raise ValueError("Дождитесь ответа на предыдущую команду")
+        if self.byte("sys") != 0 or self.byte("embroidery_motor_enabled") or self.byte("embroidery_waiting"):
+            raise ValueError("Остановите привод перед записью настроек")
+        applied = []; error = None
+        for key, line in commands:
+            answer = execute(line)
+            if answer != "ok":
+                error = line + ": " + answer
+                break
+            applied.append(key)
+        execute("$$")
+        return {"type": "settings_result", "ok": error is None, "applied": applied, "error": error}
 
     def command(self, line):
         if self.running or self.outstanding:
@@ -346,7 +407,9 @@ class FirmwareMachine:
                 "cycles": self.needle_cycles, "stitches": self.stitches, "trims": self.trim_count,
                 "lamp": bool(self.get32(self.GPIOC + 12) & 64), "line": self.current_line, "ack": self.ack_line,
                 "total": len(self.lines), "sent": self.next_line, "running": self.running, "finished": self.finished,
-                "simSeconds": self.now / 1_000_000, "variant": self.variant, "settings": profile}
+                "simSeconds": self.now / 1_000_000, "variant": self.variant, "settings": {**self.reported_settings, **profile},
+                "overrides": {"feed": self.data("sys")[7], "rapid": self.data("sys")[8], "spindle": self.data("sys")[9]},
+                "maxRpm": self.max_rpm}
 
     def drain_events(self):
         events, self.events = self.events, []

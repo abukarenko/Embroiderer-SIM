@@ -25,12 +25,19 @@ internal sealed class MainForm : Form
     private readonly DataGridView settingsGrid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false, BackgroundColor = Color.White, BorderStyle = BorderStyle.None, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, SelectionMode = DataGridViewSelectionMode.CellSelect };
     private readonly ComboBox needleMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 177 };
     private readonly ToolStripComboBox variant = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 88 };
-    private readonly ToolStripComboBox speed = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 65 };
-    private readonly NumericUpDown maxRpm = new() { Minimum = 120, Maximum = 3000, Value = 1000, Increment = 100, Width = 100 };
+    private readonly ToolStripComboBox speed = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
+    private readonly NumericUpDown maxRpm = new() { Minimum = 120, Maximum = 6000, Value = 1000, Increment = 100, Width = 100 };
     private readonly Button hardwareButton = new() { Text = "Пауза / Пуск · IN3", Font = new Font("Segoe UI", 9), Height = 34, Dock = DockStyle.Top, FlatStyle = FlatStyle.Flat };
     private readonly ToolStripButton run, pause, step, reset, importDxf;
     private readonly Button applySettings = new() { Text = "Записать настройки в симулятор", Height = 34, Dock = DockStyle.Bottom, FlatStyle = FlatStyle.Flat };
-    private bool ready, started, loadingSettings, settingsDirty, closing;
+    private bool ready, started, loadingSettings, settingsDirty, closing, settingsApplying, settingsReadPending;
+    private readonly Label settingsMessage = new() { Dock = DockStyle.Top, Height = 65, ForeColor = Color.FromArgb(99, 121, 111), Text = "Параметры из настоящего $$; запись после завершения файла или сброса. Изменения сохраняются в виртуальной EEPROM." };
+    private readonly Label settingHelp = new() { Dock = DockStyle.Bottom, Height = 54, ForeColor = Color.FromArgb(99, 121, 111) };
+    private readonly Label simulationInfo = new() { AutoSize = true, MaximumSize = new Size(420, 0) };
+    private readonly Label overrideInfo = new() { AutoSize = true, Font = new Font("Segoe UI", 9), Text = "Подача 100% · Привод 100%" };
+    private readonly List<Button> liveButtons = [];
+    private readonly Button readSettings = new() { Text = "Считать $$ / отменить правки", AutoSize = true };
+    private readonly ComboBox settingsGroup = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
     private JsonElement? latest;
     private int previousLine = -2;
     private string fileName = "Демонстрация · два цвета";
@@ -42,7 +49,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.3.0 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.3.1 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -70,12 +77,12 @@ internal sealed class MainForm : Form
         reset = Add("Сброс", Reset);
         toolbar.Items.Add(new ToolStripSeparator());
         toolbar.Items.Add(new ToolStripLabel("Прошивка")); variant.Items.AddRange(["manual", "auto"]); variant.SelectedIndex = 0; toolbar.Items.Add(variant);
-        toolbar.Items.Add(new ToolStripLabel("Время")); speed.Items.AddRange(["0.25×", "0.5×", "1×", "2×", "4×", "8×", "16×"]); speed.SelectedIndex = 2; toolbar.Items.Add(speed);
+        toolbar.Items.Add(new ToolStripLabel("Время")); speed.Items.AddRange(["0.25×", "0.5×", "1×", "2×", "4×", "8×", "16×", "Максимум"]); speed.SelectedIndex = 2; toolbar.Items.Add(speed);
         Add("Вписать", () => { canvas.Fit(); return Task.CompletedTask; });
         layout.Controls.Add(toolbar, 0, 1);
 
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(12, 8, 12, 6), Margin = new Padding(0) };
-        body.ColumnStyles.Add(new(SizeType.Absolute, 226)); body.ColumnStyles.Add(new(SizeType.Percent, 100)); body.ColumnStyles.Add(new(SizeType.Absolute, 364));
+        body.ColumnStyles.Add(new(SizeType.Absolute, 226)); body.ColumnStyles.Add(new(SizeType.Percent, 100)); body.ColumnStyles.Add(new(SizeType.Absolute, 460));
         layout.Controls.Add(body, 0, 2);
         var side = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
         var info = new Panel { Height = 205, Dock = DockStyle.Top }; info.Controls.Add(metrics); info.Controls.Add(coordinates); info.Controls.Add(state);
@@ -85,7 +92,22 @@ internal sealed class MainForm : Form
         modeRow.Controls.Add(new Label { Text = "Датчик иглы IN4", AutoSize = true });
         needleMode.Items.AddRange(["Автоматический", "Застрял: поднята", "Застрял: в ткани"]); needleMode.SelectedIndex = 0; modeRow.Controls.Add(needleMode); mechanics.Controls.Add(modeRow);
         var legend = new Label { Text = "● стежки   ┄ G0   × обрезка\nПяльцы: 200 × 200 мм\n* PWM → В: расчёт, не измерение", Dock = DockStyle.Top, Height = 80, Padding = new Padding(14, 12, 0, 0), ForeColor = Color.FromArgb(101, 122, 108), Font = new Font("Segoe UI", 9) };
-        side.Controls.Add(legend); side.Controls.Add(designInfo); side.Controls.Add(mechanics); side.Controls.Add(needle); side.Controls.Add(info); body.Controls.Add(side, 0, 0);
+        var live = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 130, FlowDirection = FlowDirection.TopDown, Padding = new Padding(10, 5, 0, 0), WrapContents = false };
+        live.Controls.Add(overrideInfo);
+        foreach (var (label, prefix) in new[] { ("Подача XY", "feed"), ("Привод S", "spindle") })
+        {
+            var row = new FlowLayoutPanel { Width = 206, Height = 48, Margin = new Padding(0) };
+            row.Controls.Add(new Label { Text = label, Width = 200, Height = 18 });
+            foreach (var (text, command) in new[] { ("−10%", "minus10"), ("100%", "reset"), ("+10%", "plus10") })
+            {
+                var button = new Button { Text = text, Width = 60, Height = 26, Margin = new Padding(0, 0, 4, 0) };
+                var operation = prefix + "_" + command;
+                button.Click += async (_, _) => await Guard(() => Send(new { op = "override", command = operation }));
+                liveButtons.Add(button); row.Controls.Add(button);
+            }
+            live.Controls.Add(row);
+        }
+        side.Controls.Add(legend); side.Controls.Add(designInfo); side.Controls.Add(mechanics); side.Controls.Add(needle); side.Controls.Add(live); side.Controls.Add(info); body.Controls.Add(side, 0, 0);
 
         var field = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), BackColor = Color.White };
         var fieldTools = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(10, 6, 0, 0), BackColor = Color.White };
@@ -108,14 +130,15 @@ internal sealed class MainForm : Form
         input.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; var text = input.Text.Trim(); input.Clear(); if (text.Length > 0) await Guard(() => Send(new { op = "command", text })); } };
         logTab.Controls.Add(journal); logTab.Controls.Add(input);
         var settingsTab = BuildSettingsTab();
-        tabs.TabPages.Add(sourceTab); tabs.TabPages.Add(logTab); tabs.TabPages.Add(settingsTab); body.Controls.Add(tabs, 2, 0);
+        tabs.TabPages.Add(sourceTab); tabs.TabPages.Add(logTab); tabs.TabPages.Add(settingsTab); tabs.TabPages.Add(BuildSimulationTab());
+        if (arguments.Contains("--capture-grbl")) tabs.SelectedTab = settingsTab; body.Controls.Add(tabs, 2, 0);
         var statusBar = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = Color.FromArgb(230, 237, 229), Font = new Font("Segoe UI", 9) };
         statusBar.Items.Add(footer); statusBar.Items.Add(pointer); statusBar.Items.Add(progress); layout.Controls.Add(statusBar, 0, 3);
 
         session.Message += message => Post(() => Receive(message));
         session.Diagnostic += message => Post(() => Log(message));
         variant.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(Reset); };
-        speed.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "speed", value = double.Parse(speed.Text.TrimEnd('×'), CultureInfo.InvariantCulture) })); };
+        speed.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "speed", value = SimulationSpeed })); };
         needleMode.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] })); };
         hardwareButton.MouseDown += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = true })); };
         hardwareButton.MouseUp += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = false })); };
@@ -141,37 +164,81 @@ internal sealed class MainForm : Form
         UpdateButtons();
     }
 
+    private double SimulationSpeed => speed.SelectedIndex == 7 ? 0 : double.Parse(speed.Text.TrimEnd('×'), CultureInfo.InvariantCulture);
+
     private TabPage BuildSettingsTab()
     {
-        var tab = new TabPage("Настройки") { Padding = new Padding(8), BackColor = Color.White };
-        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "id", HeaderText = "$", FillWeight = 28, ReadOnly = true });
-        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "Назначение", FillWeight = 142, ReadOnly = true });
-        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "value", HeaderText = "Значение", FillWeight = 65 });
-        string[] names = ["Обрезка, %", "Нейтраль, %", "Длинный стежок, %", "Короткий стежок, %", "Старт, % (0 = $35)", "Автозапуск, 0/1", "Порог G0, мм (0 = выкл.)", "Хвостик, 0–10 ст.", "Монохром, 0/1"];
-        for (var i = 0; i < names.Length; i++) settingsGrid.Rows.Add((i + 33).ToString(), names[i], "—");
+        var tab = new TabPage("Настройки GRBL") { Padding = new Padding(8), BackColor = Color.White };
+        settingsGrid.Font = new Font("Segoe UI", 9);
         settingsGrid.RowTemplate.Height = 28;
-        settingsGrid.CellValueChanged += (_, _) => { if (!loadingSettings) settingsDirty = true; };
-        settingsGrid.DataError += (_, e) => { e.ThrowException = false; };
-        var model = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100, FlowDirection = FlowDirection.TopDown, Padding = new Padding(0, 7, 0, 0) };
-        model.Controls.Add(new Label { Text = "Модель привода: максимум, ст/мин", AutoSize = true }); model.Controls.Add(maxRpm);
-        model.Controls.Add(new Label { Text = "Это модель, а не калибровка сервопривода", AutoSize = true, Font = new Font("Segoe UI", 8), ForeColor = Color.Gray });
-        maxRpm.ValueChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "rpm", value = (double)maxRpm.Value })); };
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "id", HeaderText = "$", FillWeight = 32, ReadOnly = true });
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "Параметр", FillWeight = 160, ReadOnly = true });
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "actual", HeaderText = "Сейчас", FillWeight = 58, ReadOnly = true });
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "value", HeaderText = "Новое", FillWeight = 58 });
+        foreach (var definition in GrblSettings.All)
+        {
+            var index = settingsGrid.Rows.Add(definition.Id.ToString(), definition.Name, "—", "—");
+            var row = settingsGrid.Rows[index]; row.Tag = definition; row.Cells[3].ReadOnly = definition.ReadOnly;
+            if (definition.ReadOnly) row.DefaultCellStyle.ForeColor = Color.Gray;
+        }
+        settingsGrid.CellValueChanged += (_, e) =>
+        {
+            if (!loadingSettings && e.ColumnIndex == 3 && e.RowIndex >= 0)
+            { settingsDirty = true; settingsGrid.Rows[e.RowIndex].Cells[3].Style.BackColor = Color.FromArgb(255, 245, 215); }
+        };
+        settingsGrid.SelectionChanged += (_, _) => settingHelp.Text = (settingsGrid.CurrentRow?.Tag as GrblSetting)?.Help;
+        settingsGrid.DataError += (_, e) => e.ThrowException = false;
+        settingsGroup.Items.AddRange(["Все", "Оси X/Y", "Вышивка", "GRBL"]); settingsGroup.SelectedIndex = 0;
+        settingsGroup.SelectedIndexChanged += (_, _) =>
+        {
+            settingsGrid.CurrentCell = null;
+            foreach (DataGridViewRow row in settingsGrid.Rows) row.Visible = settingsGroup.SelectedIndex == 0 || ((GrblSetting)row.Tag!).Group == settingsGroup.Text;
+        };
+        var controls = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 42 };
+        controls.Controls.Add(settingsGroup); controls.Controls.Add(readSettings);
+        readSettings.Click += async (_, _) => await Guard(async () =>
+        {
+            settingsGrid.CancelEdit(); settingsDirty = false;
+            await Send(new { op = "command", text = "$$" });
+            settingsReadPending = true; settingsMessage.Text = "Чтение параметров $$…";
+        });
+        settingsGroup.SelectedIndex = 1;
+        applySettings.Text = "Записать изменённые параметры";
         applySettings.Click += async (_, _) => await Guard(async () =>
         {
             settingsGrid.EndEdit();
-            var commands = new List<string>();
+            var changes = new Dictionary<string, double>();
             foreach (DataGridViewRow row in settingsGrid.Rows)
             {
-                var text = Convert.ToString(row.Cells[2].Value, CultureInfo.InvariantCulture)?.Replace(',', '.') ?? "";
-                if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value)) throw new FormatException("Проверьте числовое значение $" + row.Cells[0].Value);
-                commands.Add("$" + row.Cells[0].Value + "=" + text);
+                var definition = (GrblSetting)row.Tag!;
+                if (definition.ReadOnly) continue;
+                var text = Convert.ToString(row.Cells[3].Value, CultureInfo.InvariantCulture)?.Replace(',', '.') ?? "";
+                if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value)) throw new FormatException("Проверьте $" + definition.Id);
+                var actual = double.Parse(Convert.ToString(row.Cells[2].Value)!, CultureInfo.InvariantCulture);
+                if (Math.Abs(actual - value) < 1e-8) continue;
+                GrblSettings.Validate(definition.Id, value); changes[definition.Id.ToString()] = value;
             }
-            foreach (var text in commands) await Send(new { op = "command", text });
-            settingsDirty = false;
+            if (changes.Count == 0) { settingsMessage.Text = "Нет изменённых параметров"; return; }
+            settingsApplying = true; settingsMessage.Text = "Запись с подтверждением каждой команды…"; UpdateButtons();
+            try { await Send(new { op = "settings", changes }); }
+            catch { settingsApplying = false; UpdateButtons(); throw; }
         });
-        tab.Controls.Add(settingsGrid); tab.Controls.Add(model); tab.Controls.Add(applySettings);
-        tab.Controls.Add(new Label { Text = "Параметры настоящей прошивки.\nПрименять при остановленном приводе.", Height = 52, Dock = DockStyle.Top, ForeColor = Color.FromArgb(99, 121, 111) });
+        var content = new Panel { Dock = DockStyle.Fill };
+        content.Controls.Add(settingsGrid); content.Controls.Add(settingHelp); content.Controls.Add(applySettings); content.Controls.Add(controls); content.Controls.Add(settingsMessage);
+        tab.Controls.Add(content);
         return tab;
+    }
+
+    private TabPage BuildSimulationTab()
+    {
+        var tab = new TabPage("Симуляция") { Padding = new Padding(10), BackColor = Color.White };
+        var model = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+        model.Controls.Add(new Label { Text = "Модель привода: максимум, стежков/мин", AutoSize = true }); model.Controls.Add(maxRpm);
+        model.Controls.Add(new Label { Text = "Меняется во время вышивки. Это характеристика модели,\nа не записываемая настройка GRBL.", AutoSize = true });
+        model.Controls.Add(simulationInfo);
+        model.Controls.Add(new Label { Text = "Время: масштаб задаётся сверху, включая «Максимум».\nФактическое ускорение зависит от нагрузки ARM-эмулятора.\n\nКнопки слева меняют GRBL override во время файла:\n«Подача XY» — скорость перемещений, «Привод S» — PWM.\nОграничения $110/$111 и $36 продолжают действовать.\nИзменение подачи не ускоряет цикл иглы.\nСлишком низкий override S может вернуть нейтраль.", AutoSize = true });
+        maxRpm.ValueChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "rpm", value = (double)maxRpm.Value })); };
+        tab.Controls.Add(model); return tab;
     }
 
     private void Post(Action action) { if (!closing && IsHandleCreated) BeginInvoke(() => { if (!closing) action(); }); }
@@ -180,7 +247,7 @@ internal sealed class MainForm : Form
     {
         try { await action(); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException or JsonException)
-        { Log("Ошибка: " + ex.Message); footer.Text = ex.Message; }
+        { Log("Ошибка: " + ex.Message); settingsMessage.Text = ex.Message; footer.Text = ex.Message; }
     }
 
     private void SetDocument(string source)
@@ -235,7 +302,7 @@ internal sealed class MainForm : Form
 
     private async Task Reset()
     {
-        started = false; latest = null; previousLine = -2; canvas.Executed.Clear(); canvas.Cuts.Clear(); canvas.Position = new(); canvas.Invalidate();
+        settingsApplying = false; started = false; latest = null; previousLine = -2; canvas.Executed.Clear(); canvas.Cuts.Clear(); canvas.Position = new(); canvas.Invalidate();
         await Send(new { op = "reset", variant = variant.Text });
         await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
         await Send(new { op = "rpm", value = (double)maxRpm.Value });
@@ -267,8 +334,10 @@ internal sealed class MainForm : Form
                 ready = true; Log("ARM-симулятор готов · прошивка 0.4.0");
                 _ = Guard(async () =>
                 {
+                    await Send(new { op = "speed", value = SimulationSpeed });
+                    await Send(new { op = "rpm", value = (double)maxRpm.Value });
                     await Send(new { op = "load", text = document.Source });
-                    if (capturePath is not null) { await Run(); captureTimer.Start(); }
+                    if (capturePath is not null) { if (!arguments.Contains("--capture-grbl")) await Run(); captureTimer.Start(); }
                 });
                 UpdateButtons(); break;
             case "state":
@@ -279,10 +348,20 @@ internal sealed class MainForm : Form
                     message.GetProperty("color").GetInt32(), message.GetProperty("line").GetInt32()));
                 canvas.Invalidate(); break;
             case "trim": canvas.Cuts.Add(new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble())); canvas.Invalidate(); Log("Обрезка нити"); break;
-            case "serial": Log("← " + message.GetProperty("text").GetString()); break;
+            case "serial":
+                var serialText = message.GetProperty("text").GetString();
+                Log("← " + serialText);
+                if (settingsReadPending && serialText == "ok") { settingsReadPending = false; settingsMessage.Text = "Параметры считаны из $$; правки отменены."; }
+                break;
             case "command": Log($"{message.GetProperty("line").GetInt32() + 1,5} → {message.GetProperty("text").GetString()}"); break;
             case "reset": Log("Сброс · настройки прошивки сохранены в текущей сессии"); break;
-            case "error": Log("Ошибка: " + message.GetProperty("text").GetString()); footer.Text = message.GetProperty("text").GetString(); break;
+            case "settings_result":
+                settingsApplying = false;
+                var success = message.GetProperty("ok").GetBoolean();
+                if (success) settingsDirty = false;
+                settingsMessage.Text = success ? "Изменения подтверждены прошивкой и сохранены. Считаны новые $$." : "Запись остановлена: " + message.GetProperty("error").GetString() + "\nРанее подтверждённые параметры уже применены; смотрите «Сейчас».";
+                UpdateButtons(); break;
+            case "error": settingsApplying = false; settingsMessage.Text = message.GetProperty("text").GetString(); UpdateButtons(); Log("Ошибка: " + message.GetProperty("text").GetString()); footer.Text = message.GetProperty("text").GetString(); break;
             case "fatal": ready = false; state.Text = "Ошибка запуска"; Log(message.GetProperty("text").GetString() ?? "Ошибка"); UpdateButtons(); break;
         }
     }
@@ -308,13 +387,19 @@ internal sealed class MainForm : Form
         progress.Value = s.GetProperty("total").GetInt32() == 0 ? 0 : Math.Clamp((s.GetProperty("ack").GetInt32() + 1) * 100 / Math.Max(1, document.Lines.Length), 0, 100);
         if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; activeLine.Text = "Программа завершена"; }
         footer.Text = needle.Tail ? "Обрежьте хвостик и нажмите Пуск или кнопку IN3" : $"{variant.Text} · ARM ELF 0.4.0 · {state.Text}";
-        if (!settingsDirty && !settingsGrid.IsCurrentCellInEditMode)
-        {
-            loadingSettings = true;
-            foreach (DataGridViewRow row in settingsGrid.Rows)
-                if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value)) row.Cells[2].Value = value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
-            loadingSettings = false;
-        }
+        if (s.TryGetProperty("overrides", out var overrides)) overrideInfo.Text = $"Подача {overrides.GetProperty("feed").GetInt32()}% · Привод {overrides.GetProperty("spindle").GetInt32()}%";
+        if (s.TryGetProperty("actualSpeed", out var actualSpeed))
+            simulationInfo.Text = $"Время: задано {(SimulationSpeed == 0 ? "Максимум" : SimulationSpeed.ToString("0.##") + "×")}, фактически {actualSpeed.GetDouble():F2}×\nМаксимум модели: {maxRpm.Value} ст/мин\nОграничение скорости: цикл иглы, XY и производительность эмулятора.";
+        loadingSettings = true;
+        foreach (DataGridViewRow row in settingsGrid.Rows)
+            if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value))
+            {
+                var text = value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
+                row.Cells[2].Value = text;
+                if (!settingsDirty && !settingsGrid.IsCurrentCellInEditMode && !settingsApplying)
+                { row.Cells[3].Value = text; row.Cells[3].Style.BackColor = Color.Empty; }
+            }
+        loadingSettings = false;
         UpdateButtons();
     }
 
@@ -322,11 +407,14 @@ internal sealed class MainForm : Form
     {
         var isRunning = latest?.GetProperty("running").GetBoolean() ?? false;
         var onHold = latest?.GetProperty("state").GetInt32() == 16;
-        run.Enabled = ready && (!isRunning || onHold); run.Text = onHold ? "▶  Продолжить" : "▶  Пуск";
-        pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && (!isRunning || onHold); reset.Enabled = ready;
-        variant.Enabled = !isRunning; importDxf.Enabled = ready && !isRunning; hardwareButton.Enabled = ready;
+        run.Enabled = ready && !settingsApplying && (!isRunning || onHold); run.Text = onHold ? "▶  Продолжить" : "▶  Пуск";
+        pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && !settingsApplying && (!isRunning || onHold); reset.Enabled = ready && !settingsApplying;
+        variant.Enabled = !isRunning && !settingsApplying; importDxf.Enabled = ready && !isRunning && !settingsApplying; hardwareButton.Enabled = ready;
         code.ReadOnly = started && isRunning;
-        applySettings.Enabled = ready && !isRunning && !(latest?.GetProperty("motor").GetBoolean() ?? false) && !onHold;
+        applySettings.Enabled = ready && !settingsApplying && !isRunning && !(latest?.GetProperty("motor").GetBoolean() ?? false) && !onHold && latest?.GetProperty("state").GetInt32() == 0;
+        readSettings.Enabled = applySettings.Enabled;
+        foreach (var button in liveButtons) button.Enabled = ready && !settingsApplying;
+        speed.Enabled = maxRpm.Enabled = ready;
         settingsGrid.ReadOnly = !applySettings.Enabled;
     }
 

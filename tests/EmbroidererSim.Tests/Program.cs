@@ -49,6 +49,13 @@ try { EmbroideryGenerator.Generate(artwork, new(StitchLength: 0)); throw new Exc
 try { EmbroideryGenerator.Generate(artwork, new(Scale: double.NaN)); throw new Exception("Accepted nonfinite scale"); } catch (ArgumentException) { }
 Console.WriteLine("16 vector import/generation checks passed");
 FillTests.Run();
+Check(GrblSettings.All.Count == 49 && GrblSettings.All.Select(s => s.Id).Distinct().Count() == 49, "GRBL catalog covers 49 unique reported settings");
+GrblSettings.Validate(110, 2400); GrblSettings.Validate(120, 100); GrblSettings.Validate(40, 0);
+foreach (var (id, value) in new[] { (110, 0d), (120, double.NaN), (40, 11d), (6, 2d), (0, 2d), (32, 1d) })
+{
+    try { GrblSettings.Validate(id, value); throw new Exception("Accepted invalid GRBL input"); } catch (ArgumentException) { }
+}
+Console.WriteLine("GRBL settings catalog and input validation passed");
 if (args.Length == 4 && args[0] is "--generate-dxf" or "--generate-fill-dxf")
 {
     var input = await DxfReader.Read(args[1], args[2]);
