@@ -11,3 +11,6 @@ data/
 
 .cache/
 release/
+
+engine/native/*.lib
+engine/native/*.o

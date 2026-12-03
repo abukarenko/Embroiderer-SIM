@@ -1,7 +1,8 @@
-param([string]$Python = '', [string]$Version = '0.3.1')
+param([string]$Python = '', [string]$Version = '0.3.2')
 $ErrorActionPreference = 'Stop'
 $simRoot = Split-Path $PSScriptRoot -Parent
 if (!$Python) { $Python = Join-Path $simRoot '.venv/Scripts/python.exe' }
+& (Join-Path $PSScriptRoot 'Build-Native.ps1') -Python $Python
 $package = Join-Path $simRoot "release/Embroiderer-SIM-$Version-win-x64"
 New-Item -ItemType Directory -Force -Path $package | Out-Null
 # A self-contained app needs no separately installed .NET runtime.

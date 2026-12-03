@@ -50,7 +50,7 @@ def main():
             temporary.replace(memory_file)
             saved_memory = current
     speed = 1.0
-    emit({"type": "ready", "version": "0.3.1", "firmware": "0.4.0", "sha256": machine.firmware_hash})
+    emit({"type": "ready", "version": "0.3.2", "firmware": "0.4.0", "sha256": machine.firmware_hash})
     last, next_state = time.perf_counter(), 0.0
     credit = 0.0
     rate_wall, rate_sim, actual_rate = last, machine.now, 0.0
@@ -61,6 +61,7 @@ def main():
                 op = item.get("op")
                 if op == "quit":
                     save_memory()
+                    machine.close()
                     return
                 if op == "load":
                     machine.load(item["text"])
@@ -106,6 +107,7 @@ def main():
                     memory = machine.data("EE_Buffer")
                     variant = item.get("variant", machine.variant)
                     old_rpm, old_needle = machine.max_rpm, machine.needle_mode
+                    machine.close()
                     machine = FirmwareMachine(args.root, variant, memory)
                     machine.max_rpm, machine.needle_mode = old_rpm, old_needle
                     credit = 0

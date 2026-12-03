@@ -49,7 +49,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.3.1 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.3.2 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -373,7 +373,7 @@ internal sealed class MainForm : Form
         state.ForeColor = firmwareState == 16 ? Color.FromArgb(194, 99, 58) : Color.FromArgb(17, 119, 113);
         var x = s.GetProperty("x").GetDouble(); var y = s.GetProperty("y").GetDouble(); var pwm = s.GetProperty("pwm").GetInt32();
         coordinates.Text = $"X {x,8:F3} мм\nY {y,8:F3} мм";
-        metrics.Text = $"PWM  {pwm / 10.0:F1}%  ·  {pwm * 0.005:F2} В*\nСтежки  {s.GetProperty("stitches").GetInt32()}    Обрезки  {s.GetProperty("trims").GetInt32()}\nЦиклы иглы  {s.GetProperty("cycles").GetInt32()}\nВремя модели  {s.GetProperty("simSeconds").GetDouble():F1} с";
+        metrics.Text = $"PWM  {pwm / 10.0:F1}%  ·  {pwm * 0.005:F2} В*\nСтежки  {s.GetProperty("stitches").GetInt32()}    Обрезки  {s.GetProperty("trims").GetInt32()}\nЦиклы иглы  {s.GetProperty("cycles").GetInt32()}\nЧасы прошивки  {s.GetProperty("simSeconds").GetDouble():F1} с";
         needle.Phase = s.GetProperty("phase").GetDouble(); needle.Down = s.GetProperty("needleDown").GetBoolean(); needle.Motor = s.GetProperty("motor").GetBoolean();
         needle.Lamp = s.GetProperty("lamp").GetBoolean(); needle.Tail = s.GetProperty("tail").GetBoolean(); needle.Invalidate();
         canvas.Position = new(x, y); canvas.NeedleDown = needle.Down; canvas.ActiveLine = s.GetProperty("line").GetInt32(); canvas.Invalidate();
@@ -386,10 +386,10 @@ internal sealed class MainForm : Form
         }
         progress.Value = s.GetProperty("total").GetInt32() == 0 ? 0 : Math.Clamp((s.GetProperty("ack").GetInt32() + 1) * 100 / Math.Max(1, document.Lines.Length), 0, 100);
         if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; activeLine.Text = "Программа завершена"; }
-        footer.Text = needle.Tail ? "Обрежьте хвостик и нажмите Пуск или кнопку IN3" : $"{variant.Text} · ARM ELF 0.4.0 · {state.Text}";
+        footer.Text = needle.Tail ? "Обрежьте хвостик и нажмите Пуск или кнопку IN3" : $"{variant.Text} · ARM ELF 0.4.0 · {state.Text}" + (s.TryGetProperty("actualSpeed", out var tempo) ? $" · время {tempo.GetDouble():F2}×" : "");
         if (s.TryGetProperty("overrides", out var overrides)) overrideInfo.Text = $"Подача {overrides.GetProperty("feed").GetInt32()}% · Привод {overrides.GetProperty("spindle").GetInt32()}%";
         if (s.TryGetProperty("actualSpeed", out var actualSpeed))
-            simulationInfo.Text = $"Время: задано {(SimulationSpeed == 0 ? "Максимум" : SimulationSpeed.ToString("0.##") + "×")}, фактически {actualSpeed.GetDouble():F2}×\nМаксимум модели: {maxRpm.Value} ст/мин\nОграничение скорости: цикл иглы, XY и производительность эмулятора.";
+            simulationInfo.Text = $"Время: задано {(SimulationSpeed == 0 ? "Максимум" : SimulationSpeed.ToString("0.##") + "×")}, фактически {actualSpeed.GetDouble():F2}×\nМаксимум модели: {maxRpm.Value} ст/мин\nПланировщик таймеров: {(s.TryGetProperty("engine", out var engine) ? engine.GetString() : "python")}\nОграничение скорости: цикл иглы, XY и производительность эмулятора.";
         loadingSettings = true;
         foreach (DataGridViewRow row in settingsGrid.Rows)
             if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value))

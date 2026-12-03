@@ -5,6 +5,7 @@ if (!$Python) { $localPython = Join-Path $simRoot '.venv/Scripts/python.exe'; $P
 $pythonPath = (Get-Command $Python).Source
 & $pythonPath -c 'import unicorn, elftools, ezdxf'
 if ($LASTEXITCODE) { throw 'Install engine/requirements.txt using the chosen Python interpreter.' }
+& (Join-Path $PSScriptRoot 'Build-Native.ps1') -Python $Python
 $outDir = Join-Path $simRoot $OutputDirectory
 dotnet publish (Join-Path $simRoot 'src/EmbroidererSim/EmbroidererSim.csproj') -c Release -o $outDir --nologo
 if ($LASTEXITCODE) { throw 'Desktop build failed.' }

@@ -28,3 +28,9 @@ ELF manual и auto — локальные сборки Embroiderer GRBL 0.4.0 и
 ## Заливка татами
 
 `TatamiFill.cs` — собственная реализация сканирующих рядов по правилу чётности, расстановки проколов, соединений внутри области и обхода границ. Ориентиры терминологии и параметров: [Ink/Stitch Tatami](https://inkstitch.org/docs/stitches/fill-stitch/), [Ink/Stitch Guided Fill](https://inkstitch.org/docs/stitches/guided-fill/), [Hatch Tatami Density](https://hatch.embroideryhelp.net/v3/en/OnlineHelp/Stitches/stitch_basics/Adjust_tatami_fill_density.htm). Код этих проектов не переносился.
+
+## Нативный планировщик 0.3.2
+
+`engine/native/scheduler.c` и `engine/native_scheduler.py` реализуют периферию и планировщик времени через публичный C API Unicorn 2.1.4. ARM ELF не изменён. Обработчики TIM2/TIM3 исполняются из него с сохранением контекста основного потока. Простые заглушки HAL tick/платы и GPIO перенесены из Python в C; парсер, планировщик GRBL и генератор шагов не заменены. Вызовы CPU обслуживаются не реже 1 мс, прерывания и датчик обрабатываются в порядке виртуальных сроков.
+
+DLL Windows x64 собирается Zig 0.13.0; инструмент не входит в готовую программу. Лицензия использованного MinGW CRT включена в `engine/native/LICENSE-mingw.txt`. Контрольные суммы исходника и DLL записаны в `engine/native/build.json`. Собственный код планировщика распространяется по GPL-3.0-or-later вместе с проектом.

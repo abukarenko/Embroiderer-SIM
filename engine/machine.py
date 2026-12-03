@@ -8,6 +8,7 @@ from collections import deque
 from pathlib import Path
 import hashlib
 import math
+import os
 import re
 import struct
 
@@ -21,7 +22,9 @@ class FirmwareMachine:
     TIM2, TIM3 = 0x40000000, 0x40000400
     GPIOB, GPIOC = 0x40010C00, 0x40011000
 
-    def __init__(self, root: Path, variant="manual", eeprom=None):
+    def __init__(self, root: Path, variant="manual", eeprom=None, native=True):
+        self.native = None
+        self.closed = False
         self.root, self.variant = Path(root), variant
         self.elf_path = self.root / "firmware" / variant / "Embroiderer.elf"
         self.firmware_hash = hashlib.sha256(self.elf_path.read_bytes()).hexdigest()
@@ -73,7 +76,10 @@ class FirmwareMachine:
         self.uc.mem_write(0x0803F800, (eeprom or b"\xff" * 1024)[:1024])
         self.put32(self.GPIOB + 8, (1 << 12) | (1 << 13) | (1 << 14) | (1 << 15))
         self.put32(self.symbols["SystemCoreClock"], 72000000)
-        self.uc.hook_add(UC_HOOK_MEM_WRITE, self._mmio, begin=0x40000000, end=0x40012C38)
+        # Filter unrelated peripheral writes in Unicorn, not in Python on every ISR.
+        self.mmio_hooks = []
+        for address in (0x40010810, self.GPIOB + 0x10, self.GPIOC + 0x10, self.TIM2, self.TIM3):
+            self.mmio_hooks.append(self.uc.hook_add(UC_HOOK_MEM_WRITE, self._mmio, begin=address, end=address))
         self._install_hooks()
         self.uc.reg_write(UC_ARM_REG_SP, 0x2000D800)
         self.uc.reg_write(UC_ARM_REG_LR, self.SENTINEL | 1)
@@ -87,6 +93,30 @@ class FirmwareMachine:
             self._cpu(4000)
         self._update_inputs()
         self.yield_enabled = True
+        if native and os.name == "nt" and os.environ.get("EMBROIDERER_ENGINE") != "python" and (Path(__file__).parent / "native/scheduler.dll").exists():
+            from native_scheduler import NativeScheduler
+            scheduler = NativeScheduler(self)
+            for hook in self.mmio_hooks: self.uc.hook_del(hook)
+            self.mmio_hooks.clear()
+            for name in ('HAL_GetTick','HAL_Delay','BoardTest_Task','BoardTest_SetGrblStatus','grbl_serial_flush'):
+                if name in self.code_hooks: self.uc.hook_del(self.code_hooks.pop(name))
+            self.native = scheduler
+
+    @property
+    def now(self):
+        return self.native.state.now if self.native else self._now
+
+    @now.setter
+    def now(self, value):
+        self._now = value
+
+    def close(self):
+        if self.native:
+            self._now = self.native.state.now
+            self.native.close()
+            self.native = None
+        self.closed = True
+
 
     def get32(self, address):
         return struct.unpack("<I", self.uc.mem_read(address, 4))[0]
@@ -117,11 +147,12 @@ class FirmwareMachine:
             "embroidery_stitch_complete": self._block_complete,
             "embroidery_wait_stitch": self._wait_stitch,
         }
+        self.code_hooks = {}
         for name, callback in callbacks.items():
             if name not in self.symbols:
                 continue
             address = self.symbols[name] & ~1
-            self.uc.hook_add(UC_HOOK_CODE, lambda uc, a, size, data, cb=callback: cb(), begin=address, end=address)
+            self.code_hooks[name] = self.uc.hook_add(UC_HOOK_CODE, lambda uc, a, size, data, cb=callback: cb(), begin=address, end=address)
 
     def _serial_read(self):
         self._feed()
@@ -277,6 +308,10 @@ class FirmwareMachine:
         self._update_inputs()
 
     def advance(self, milliseconds):
+        if self.closed: raise RuntimeError("Симулятор закрыт")
+        if self.native:
+            self.native.advance(self, milliseconds)
+            return
         target = self.now + milliseconds * 1000
         while self.now < target:
             self._cpu()
@@ -409,7 +444,7 @@ class FirmwareMachine:
                 "total": len(self.lines), "sent": self.next_line, "running": self.running, "finished": self.finished,
                 "simSeconds": self.now / 1_000_000, "variant": self.variant, "settings": {**self.reported_settings, **profile},
                 "overrides": {"feed": self.data("sys")[7], "rapid": self.data("sys")[8], "spindle": self.data("sys")[9]},
-                "maxRpm": self.max_rpm}
+                "maxRpm": self.max_rpm, "engine": "native" if self.native else "python"}
 
     def drain_events(self):
         events, self.events = self.events, []
