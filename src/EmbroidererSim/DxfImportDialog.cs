@@ -6,6 +6,11 @@ internal sealed class DxfImportDialog : Form
 {
     private readonly string root, file;
     private VectorArtwork artwork;
+    private VectorArtwork? beforeRepair, selectable;
+    private readonly ListBox regionList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
+    private sealed record RegionChoice(int Id, string Label) { public override string ToString() => Label; }
+    private readonly Button repair = new() { Text = "Исправить", AutoSize = true, Height = 35 };
+    private readonly Button undoRepair = new() { Text = "Отменить исправление", AutoSize = true, Height = 35, Enabled = false };
     private readonly int neutral, maximum;
     private readonly StitchCanvas preview = new() { MoveArtwork = true };
     private readonly Label summary = new() { Dock = DockStyle.Bottom, Height = 66, Padding = new Padding(10, 8, 0, 0), ForeColor = Color.FromArgb(42, 101, 80) };
@@ -97,13 +102,20 @@ internal sealed class DxfImportDialog : Form
         var help = new Label { AutoSize = true, MaximumSize = new Size(290, 0), Margin = new Padding(0, 15, 0, 0), Text = "Ряды идут змейкой. Вложенные контуры — отверстия, независимо от слоя.\n\nОранжевые стежки короче желаемого минимума. Максимум задаётся на вкладке «Рисунок» и проверяется после округления.\n\nПодстил: шаг рядов ×3, направление +90°. Обводка и открытые линии вышиваются после заливки.\n\nОбрезки выполняются между отдельными участками, а не между рядами." };
         fillTable.Controls.Add(help, 0, 7); fillTable.SetColumnSpan(help, 2);
         fillPage.Controls.Add(fillTable); parameterTabs.TabPages.Add(basicPage); parameterTabs.TabPages.Add(fillPage);
+        var regionsPage = new TabPage("Области") { BackColor = Color.White, Padding = new Padding(8) };
+        var editRegion = new Button { Text = "Цвет и параметры области…", Dock = DockStyle.Bottom, Height = 36 };
+        var regionHelp = new Label { Text = "Выберите область в списке или нажмите ПКМ внутри неё. Список позволяет найти даже очень маленькие участки.", Dock = DockStyle.Top, Height = 75 };
+        regionsPage.Controls.Add(regionList); regionsPage.Controls.Add(editRegion); regionsPage.Controls.Add(regionHelp); parameterTabs.TabPages.Add(regionsPage);
+        regionList.SelectedIndexChanged += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) { preview.SelectedRegion = choice.Id; preview.Invalidate(); } };
+        editRegion.Click += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) EditProperties(choice.Id); };
+        regionList.DoubleClick += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) EditProperties(choice.Id); };
         left.Controls.Add(parameterTabs); left.Controls.Add(sourceInfo); content.Controls.Add(left, 0, 0);
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         right.Controls.Add(preview); right.Controls.Add(notes); right.Controls.Add(summary); content.Controls.Add(right, 1, 0);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 53, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8), BackColor = Color.White };
         var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, AutoSize = true, Height = 35 };
         var fit = new Button { Text = "Вписать", AutoSize = true, Height = 35 };
-        actions.Controls.Add(cancel); actions.Controls.Add(generate); actions.Controls.Add(fit);
+        actions.Controls.Add(cancel); actions.Controls.Add(generate); actions.Controls.Add(fit); actions.Controls.Add(undoRepair); actions.Controls.Add(repair);
         Controls.Remove(content);
         var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
         shell.RowStyles.Add(new(SizeType.Percent, 100)); shell.RowStyles.Add(new(SizeType.Absolute, 56));
@@ -111,6 +123,14 @@ internal sealed class DxfImportDialog : Form
         shell.Controls.Add(content, 0, 0); shell.Controls.Add(actions, 0, 1); Controls.Add(shell);
         CancelButton = cancel;
         fit.Click += (_, _) => preview.Fit();
+        repair.Click += async (_, _) => await Repair();
+        undoRepair.Click += async (_, _) =>
+        {
+            if (beforeRepair is null) return;
+            artwork = beforeRepair; beforeRepair = null; undoRepair.Enabled = false; repair.Enabled = true;
+            preview.SelectedRegion = -1; selectable = null; await PrepareSelection(); QueuePreview();
+        };
+        preview.RegionRightClicked += EditRegion;
         percent.ValueChanged += (_, _) => { if (!updating) { UpdateDimensions(); QueuePreview(); } };
         width.ValueChanged += (_, _) => SetDimension(width, artwork.Width);
         height.ValueChanged += (_, _) => SetDimension(height, artwork.Height);
@@ -135,12 +155,28 @@ internal sealed class DxfImportDialog : Form
         debounce.Tick += (_, _) => { debounce.Stop(); UpdatePreview(); };
         generate.Click += async (_, _) => await Generate();
         FormClosed += (_, _) => debounce.Dispose();
-        UpdateDimensions(); Shown += (_, _) => UpdatePreview();
+        UpdateDimensions(); Shown += async (_, _) =>
+        {
+            await PrepareSelection();
+            if (!IsDisposed) UpdatePreview();
+        };
     }
 
     internal void ShowTatamiPreview()
     {
         mode.SelectedIndex = 1; UpdatePreview();
+    }
+
+    internal async Task ShowRegionsPreview(bool colors)
+    {
+        mode.SelectedIndex = 1;
+        await Repair();
+        if (colors && artwork.Regions is { } regions)
+        {
+            int[] palette = [0xffff00, 0x00b5e4, 0xff0000, 0x92d050, 0x7030a0, 0xffc000];
+            artwork = artwork with { Regions = regions.Select((r, i) => r with { Style = new(palette[i % palette.Length], 0x111111, (TatamiPattern)(i % 4), 15 * (i % 6), .5, true, true) }).ToList() };
+            selectable = artwork; RefreshRegionList(); UpdatePreview();
+        }
     }
 
     private ImportOptions Options() => new((double)percent.Value / 100, (double)angle.Value, (double)x.Value, (double)y.Value,
@@ -177,6 +213,7 @@ internal sealed class DxfImportDialog : Form
         {
             if ((int)pwm.Value <= neutral || (int)pwm.Value > maximum) throw new ArgumentException($"PWM должен быть выше {neutral} и не выше {maximum}, согласно профилю прошивки");
             var options = Options(); var input = artwork;
+            preview.RegionArtwork = EmbroideryGenerator.Transform(selectable ?? input, options);
             summary.Text = "Построение стежков…";
             var result = await Task.Run(() => EmbroideryGenerator.Generate(input, options));
             if (IsDisposed || revision != previewRevision) return;
@@ -189,10 +226,10 @@ internal sealed class DxfImportDialog : Form
             var outside = bounds.MinX < -100 || bounds.MaxX > 100 || bounds.MinY < -100 || bounds.MaxY > 100;
             summary.Text = $"{result.StitchCount:N0} стежков · участков: {result.ContourCount} · {bounds.Width:F2} × {bounds.Height:F2} мм\nX {bounds.MinX:F2}…{bounds.MaxX:F2}   Y {bounds.MinY:F2}…{bounds.MaxY:F2}" + (outside ? " · за рамкой 200 × 200 мм" : "");
             summary.ForeColor = outside ? Color.Sienna : Color.FromArgb(42, 101, 80);
-            notes.Text = (mode.SelectedIndex == 1 ? "Татами: максимум стежка соблюдается; короткие стежки выделены оранжевым.\r\n" : "Контурная вышивка. Размеры сохраняют пропорции.\r\n") + string.Join("\r\n", result.Artwork.Warnings);
+            notes.Text = (artwork.Regions is not null ? "Области: индивидуальные настройки имеют приоритет над общими.\r\n" : mode.SelectedIndex == 1 ? "Татами: максимум стежка соблюдается; короткие стежки выделены оранжевым.\r\n" : "Контурная вышивка. Размеры сохраняют пропорции.\r\n") + "ПКМ внутри области — цвет, паттерн и отдельная обводка.\r\n" + string.Join("\r\n", result.Artwork.Warnings);
             generate.Enabled = true;
         }
-        catch (ArgumentException ex) { if (IsDisposed || revision != previewRevision) return; preview.SetDocument(DesignDocument.Parse(""), fit: false); notes.Text = "Исправьте параметры или геометрию. Предыдущий план скрыт."; summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; generate.Enabled = false; }
+        catch (ArgumentException ex) { if (IsDisposed || revision != previewRevision) return; preview.SetDocument(GeometryPlan(selectable ?? artwork, Options()), fit: !fitted); fitted = true; notes.Text = "Для пересечений нажмите «Исправить». Затем ПКМ внутри области — цвет и заливка. Проверьте также параметры выше."; summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; generate.Enabled = false; }
         finally
         {
             previewing = false;
@@ -200,11 +237,111 @@ internal sealed class DxfImportDialog : Form
         }
     }
 
+
+    private static DesignDocument GeometryPlan(VectorArtwork input, ImportOptions options)
+    {
+        var transformed = EmbroideryGenerator.Transform(input, options);
+        var code = new System.Text.StringBuilder("G21G90\n");
+        foreach (var contour in transformed.Contours)
+            for (int i = 0; i < contour.Points.Count; i++)
+            {
+                var p = contour.Points[i]; code.AppendLine(FormattableString.Invariant($"{(i == 0 ? "G0" : "G1")}X{p.X:0.###}Y{p.Y:0.###}"));
+            }
+        return DesignDocument.Parse(code.ToString());
+    }
+
+    private async Task PrepareSelection()
+    {
+        var input = artwork;
+        try { var result = input.Regions is null ? await Task.Run(() => RegionTopology.Repair(input)) : input; if (!IsDisposed && ReferenceEquals(artwork, input)) selectable = result; RefreshRegionList(); }
+        catch (ArgumentException) { if (!IsDisposed) selectable = null; }
+    }
+
+    private async Task Repair()
+    {
+        if (busy || artwork.Regions is not null) return;
+        busy = true; previewRevision++; debounce.Stop(); repair.Enabled = generate.Enabled = parameterTabs.Enabled = false;
+        summary.Text = "Разделение пересечений и общих границ…";
+        try
+        {
+            var input = artwork;
+            var result = await Task.Run(() => RegionTopology.Repair(input));
+            if (IsDisposed) return;
+            beforeRepair = input; artwork = selectable = result; undoRepair.Enabled = true; RefreshRegionList();
+            notes.Text = string.Join("\r\n", result.Warnings);
+        }
+        catch (ArgumentException ex) { if (!IsDisposed) { summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; } }
+        finally { busy = false; if (!IsDisposed) { parameterTabs.Enabled = true; repair.Enabled = artwork.Regions is null; UpdatePreview(); } }
+    }
+
+
+    private void RefreshRegionList()
+    {
+        if (IsDisposed) return;
+        var selected = (regionList.SelectedItem as RegionChoice)?.Id;
+        regionList.BeginUpdate(); regionList.Items.Clear();
+        foreach (var region in selectable?.Regions ?? [])
+        {
+            var area = region.Rings.Select((r, i) => (i == 0 ? 1 : -1) * Math.Abs(r.Points.Zip(r.Points.Skip(1)).Sum(p => p.First.X * p.Second.Y - p.Second.X * p.First.Y)) / 2).Sum();
+            var label = $"Область {region.Id} · {area:0.#####} мм² DXF" + (region.Style.Fill == false ? " · без заливки" : "");
+            var index = regionList.Items.Add(new RegionChoice(region.Id, label));
+            if (region.Id == selected) regionList.SelectedIndex = index;
+        }
+        regionList.EndUpdate();
+    }
+
+    private void ApplyRegionStyle(int id, RegionStyle style)
+    {
+        if (busy || selectable?.Regions is null) return;
+        if (artwork.Regions is null) { beforeRepair = artwork; artwork = selectable; undoRepair.Enabled = true; repair.Enabled = false; }
+        artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = style } : r).ToList() };
+        selectable = artwork; RefreshRegionList(); QueuePreview();
+    }
+
+    private void EditProperties(int id)
+    {
+        if (busy || selectable?.Regions is null) return;
+        using var dialog = new RegionStyleDialog(selectable.Regions.First(r => r.Id == id), Options());
+        if (dialog.ShowDialog(this) == DialogResult.OK) ApplyRegionStyle(id, dialog.Result);
+    }
+
+    private void EditRegion(int id, Point location)
+    {
+        if (busy || selectable?.Regions is null) return;
+        var region = selectable.Regions.First(r => r.Id == id);
+        var menu = new ContextMenuStrip();
+        menu.Items.Add($"Область {id}").Enabled = false;
+        void Apply(RegionStyle style) => ApplyRegionStyle(id, style);
+        menu.Items.Add("Цвет и параметры…", null, (_, _) => EditProperties(id));
+        void ColorItem(string text, bool fill)
+        {
+            menu.Items.Add(text, null, (_, _) =>
+            {
+                var rgb = fill ? region.Style.FillRgb ?? RegionEmbroidery.DefaultFill : region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline;
+                using var dialog = new ColorDialog { Color = Color.FromArgb(unchecked((int)0xff000000) | rgb), FullOpen = true };
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    Apply(fill ? region.Style with { FillRgb = dialog.Color.ToArgb() & 0xffffff, Fill = true } : region.Style with { OutlineRgb = dialog.Color.ToArgb() & 0xffffff, Outline = true });
+            });
+        }
+        ColorItem("Цвет заливки…", true); ColorItem("Цвет контурных линий…", false);
+        var patterns = new ToolStripMenuItem("Паттерн заливки");
+        var names = new[] { "Кирпичик", "Диагональ", "Ёлочка", "Нерегулярный" };
+        foreach (var value in Enum.GetValues<TatamiPattern>())
+        {
+            var item = new ToolStripMenuItem(names[(int)value]) { Checked = (region.Style.Pattern ?? Options().Pattern) == value };
+            item.Click += (_, _) => Apply(region.Style with { Pattern = value, Fill = true }); patterns.DropDownItems.Add(item);
+        }
+        menu.Items.Add(patterns); menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Без заливки", null, (_, _) => Apply(region.Style with { Fill = false }));
+        menu.Items.Add("Сбросить к общим параметрам", null, (_, _) => Apply(new()));
+        menu.Closed += (_, _) => menu.Dispose(); menu.Show(preview, location);
+    }
+
     private async Task Reload()
     {
         if (busy) return;
         previewRevision++; busy = true; units.Enabled = generate.Enabled = false; summary.Text = "Чтение единиц DXF…";
-        try { var loaded = await DxfReader.Read(root, file, UnitsChoice); if (IsDisposed) return; artwork = loaded; fitted = false; UpdateDimensions(); }
+        try { var loaded = await DxfReader.Read(root, file, UnitsChoice); if (IsDisposed) return; artwork = loaded; beforeRepair = null; undoRepair.Enabled = false; repair.Enabled = true; fitted = false; await PrepareSelection(); UpdateDimensions(); }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { MessageBox.Show(this, ex.Message, "Импорт DXF", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         finally { busy = false; if (!IsDisposed) { units.Enabled = true; UpdatePreview(); } }
     }
@@ -216,7 +353,8 @@ internal sealed class DxfImportDialog : Form
         try
         {
             var options = Options();
-            var precise = await DxfReader.Read(root, file, UnitsChoice, Math.Clamp(0.01 / options.Scale, 0.000001, 1));
+            var precise = artwork.Regions is { Count: > 0 } ? artwork :
+                await DxfReader.Read(root, file, UnitsChoice, Math.Clamp(0.01 / options.Scale, 0.000001, 1));
             if (IsDisposed) return;
             Result = await Task.Run(() => EmbroideryGenerator.Generate(precise, options));
             if (IsDisposed) return;

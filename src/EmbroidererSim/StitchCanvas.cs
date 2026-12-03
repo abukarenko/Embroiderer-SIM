@@ -20,6 +20,12 @@ internal sealed class StitchCanvas : Control
     public bool NeedleDown { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int ActiveLine { get; set; } = -1;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public VectorArtwork? RegionArtwork { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int SelectedRegion { get; set; } = -1;
+    public event Action<int, Point>? RegionRightClicked;
+    private Color ThreadColor(int thread) => Document.ThreadColors.TryGetValue(thread, out var rgb) ? Color.FromArgb(unchecked((int)0xff000000) | rgb) : Threads[thread % Threads.Length];
     public event Action<string>? PointerChanged;
     public event Action<PointMm>? ArtworkDragged;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -46,6 +52,13 @@ internal sealed class StitchCanvas : Control
             Invalidate();
         };
         MouseDown += (_, e) => { Focus(); if (e.Button is MouseButtons.Left or MouseButtons.Middle) { mouse = e.Location; dragging = true; dragArtwork = MoveArtwork && e.Button == MouseButtons.Left; Capture = true; Cursor = Cursors.SizeAll; } };
+        MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right || RegionArtwork?.Regions is null) return;
+            var point = World(e.Location);
+            var region = RegionArtwork.Regions.FirstOrDefault(r => RegionTopology.Contains(r, point));
+            if (region is not null) { SelectedRegion = region.Id; Invalidate(); RegionRightClicked?.Invoke(region.Id, e.Location); }
+        };
         MouseUp += (_, _) => { dragging = false; Capture = false; Cursor = Cursors.Default; };
         MouseMove += (_, e) =>
         {
@@ -107,19 +120,29 @@ internal sealed class StitchCanvas : Control
             var a = ScreenPoint(new(-100, 100)); var b = ScreenPoint(new(100, -100));
             g.DrawRectangle(hoop, a.X, a.Y, b.X - a.X, b.Y - a.Y);
         }
+        if (RegionArtwork?.Regions is { } regions)
+            foreach (var region in regions)
+            {
+                using var path = new GraphicsPath(FillMode.Alternate);
+                foreach (var ring in region.Rings) if (ring.Points.Count >= 3) path.AddPolygon(ring.Points.Select(ScreenPoint).ToArray());
+                var rgb = region.Style.FillRgb ?? RegionEmbroidery.DefaultFill;
+                using var brush = new SolidBrush(Color.FromArgb(region.Style.Fill == false ? 8 : 35, Color.FromArgb(unchecked((int)0xff000000) | rgb)));
+                using var edge = new Pen(region.Id == SelectedRegion ? Color.DodgerBlue : Color.FromArgb(unchecked((int)0xff000000) | (region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline)), region.Id == SelectedRegion ? 3 : 1);
+                g.FillPath(brush, path); g.DrawPath(edge, path);
+            }
         if (ShowPlan)
         {
             foreach (var s in Document.Segments)
             {
                 if (s.Jump && !ShowJumps) continue;
-                using var pen = new Pen(s.Jump ? Color.FromArgb(140, 148, 148, 138) : Color.FromArgb(70, Threads[s.Thread % Threads.Length]), s.Line == ActiveLine ? 2 : 1.1f);
+                using var pen = new Pen(s.Jump ? Color.FromArgb(140, 148, 148, 138) : Color.FromArgb(70, ThreadColor(s.Thread)), s.Line == ActiveLine ? 2 : 1.1f);
                 if (s.Jump) pen.DashStyle = DashStyle.Dash;
                 g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
             }
         }
         foreach (var s in Executed)
         {
-            using var pen = new Pen(s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : Threads[s.Thread % Threads.Length], 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var pen = new Pen(s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : ThreadColor(s.Thread), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
             var p = ScreenPoint(s.To);
             using var brush = new SolidBrush(pen.Color);

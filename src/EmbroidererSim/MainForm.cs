@@ -49,7 +49,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.3.3 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.4.0 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;

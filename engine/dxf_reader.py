@@ -8,6 +8,7 @@ import sys
 
 import ezdxf
 from ezdxf import units
+from ezdxf.colors import aci2rgb
 from ezdxf.math import Matrix44
 from ezdxf.path import make_path
 
@@ -42,6 +43,35 @@ def read_dxf(filename, unit="auto", tolerance=0.01):
         layer = doc.layers.get(name)
         return not layer.is_off() and not layer.is_frozen()
 
+    def entity_rgb(entity, layer, adaptive=False):
+        true_color = entity.dxf.get("true_color")
+        if true_color is not None:
+            return int(true_color)
+        aci = int(entity.dxf.get("color", 256))
+        if aci == 256 and layer in doc.layers:
+            aci = abs(int(doc.layers.get(layer).dxf.color))
+        if not 1 <= aci <= 255:
+            return None
+        if adaptive and aci == 7:
+            return 0x202020
+        r, g, b = aci2rgb(aci)
+        return (r << 16) | (g << 8) | b
+
+    # Associative HATCH supplies colour only; its linked supported boundary
+    # entities supply geometry. Unlinked hatches remain explicitly unsupported.
+    fill_colors = {}
+    handled_hatches = set()
+    for hatch in doc.modelspace().query("HATCH"):
+        layer = hatch.dxf.get("layer", "0")
+        if not layer_visible(layer) or hatch.dxf.get("invisible", 0):
+            continue
+        color = entity_rgb(hatch, layer)
+        references = [handle for boundary in hatch.paths for handle in boundary.source_boundary_objects]
+        if color is not None and references:
+            handled_hatches.add(hatch.dxf.handle)
+            for handle in references:
+                fill_colors[handle] = color
+
     def expand(entity, inherited="0", depth=0):
         if depth > 32:
             raise ValueError("Слишком глубокая или циклическая вложенность блоков DXF")
@@ -51,6 +81,8 @@ def read_dxf(filename, unit="auto", tolerance=0.01):
             skipped["скрытые объекты"] += 1
             return
         kind = entity.dxftype()
+        if kind == "HATCH" and entity.dxf.handle in handled_hatches:
+            return
         if kind == "INSERT":
             block = doc.blocks.get(entity.dxf.name)
             if block is None or block.block.dxf.flags & 4:
@@ -96,7 +128,9 @@ def read_dxf(filename, unit="auto", tolerance=0.01):
                         closed = part.is_closed or math.dist(vertices[0], vertices[-1]) < 1e-7
                         if closed and math.dist(vertices[0], vertices[-1]) > 1e-9:
                             vertices.append(vertices[0])
-                        paths.append({"points": vertices, "closed": closed, "layer": layer})
+                        paths.append({"points": vertices, "closed": closed, "layer": layer,
+                                      "fillRgb": fill_colors.get(entity.dxf.get("handle")),
+                                      "outlineRgb": entity_rgb(entity, layer, adaptive=True)})
                         if len(paths) > 20_000:
                             raise ValueError("DXF содержит больше 20 000 контуров; разделите рисунок")
             except (TypeError, ezdxf.DXFError) as exc:

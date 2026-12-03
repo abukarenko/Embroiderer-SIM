@@ -1,4 +1,4 @@
-param([string]$Python = '', [string]$Version = '0.3.3')
+param([string]$Python = '', [string]$Version = '0.4.0')
 $ErrorActionPreference = 'Stop'
 $simRoot = Split-Path $PSScriptRoot -Parent
 if (!$Python) { $Python = Join-Path $simRoot '.venv/Scripts/python.exe' }
@@ -11,7 +11,7 @@ if ($LASTEXITCODE) { throw 'Desktop publish failed' }
 foreach ($folder in @('engine','firmware','examples')) {
     Copy-Item -LiteralPath (Join-Path $simRoot $folder) -Destination $package -Recurse -Force
 }
-foreach ($name in @('LICENSE','README.md','SOURCES.md','VALIDATION.md')) { Copy-Item -LiteralPath (Join-Path $simRoot $name) -Destination $package -Force }
+foreach ($name in @('LICENSE','README.md','SOURCES.md','VALIDATION.md','LICENSE-NetTopologySuite.md')) { Copy-Item -LiteralPath (Join-Path $simRoot $name) -Destination $package -Force }
 $cache = Join-Path $simRoot '.cache'
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 $archive = Join-Path $cache 'python-3.11.9-embed-amd64.zip'

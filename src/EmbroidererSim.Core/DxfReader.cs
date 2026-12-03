@@ -56,7 +56,9 @@ public static class DxfReader
         if (process.ExitCode != 0) throw new IOException("Ошибка импорта DXF: " + errors.Trim());
         var contours = data.GetProperty("paths").EnumerateArray().Select(path => new VectorContour(
             path.GetProperty("points").EnumerateArray().Select(p => new PointMm(p[0].GetDouble(), p[1].GetDouble())).ToList(),
-            path.GetProperty("layer").GetString() ?? "0", path.GetProperty("closed").GetBoolean())).ToList();
+            path.GetProperty("layer").GetString() ?? "0", path.GetProperty("closed").GetBoolean(),
+            path.TryGetProperty("fillRgb", out var fill) && fill.ValueKind == JsonValueKind.Number ? fill.GetInt32() : null,
+            path.TryGetProperty("outlineRgb", out var outline) && outline.ValueKind == JsonValueKind.Number ? outline.GetInt32() : null)).ToList();
         var warnings = data.GetProperty("warnings").EnumerateArray().Select(w => w.GetString() ?? "").ToList();
         return new(contours, warnings, data.GetProperty("unitsName").GetString() ?? "");
     }

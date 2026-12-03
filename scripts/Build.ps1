@@ -14,5 +14,5 @@ foreach ($folder in @('engine','firmware','examples')) {
 }
 @{ python = $pythonPath } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outDir 'runtime.json') -Encoding UTF8
 @{ python = $pythonPath } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $simRoot 'runtime.json') -Encoding UTF8
-foreach ($name in @('LICENSE','README.md','SOURCES.md','VALIDATION.md')) { Copy-Item -LiteralPath (Join-Path $simRoot $name) -Destination $outDir -Force }
+foreach ($name in @('LICENSE','README.md','SOURCES.md','VALIDATION.md','LICENSE-NetTopologySuite.md')) { Copy-Item -LiteralPath (Join-Path $simRoot $name) -Destination $outDir -Force }
 Write-Output "Ready: $outDir/EmbroidererSim.exe"

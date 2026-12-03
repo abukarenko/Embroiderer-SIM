@@ -95,3 +95,71 @@ if (args.Length == 2 && args[0] == "--test-session")
     await session.Send(new { op = "quit" });
     Console.WriteLine("4 firmware session recovery checks passed");
 }
+
+if (args.Length >= 2 && args[0] == "--test-regions")
+{
+    var root = args[1];
+    var colors = await DxfReader.Read(root, Path.Combine(root, "examples", "colors1.dxf"));
+    var repaired = RegionTopology.Repair(colors);
+    Check(repaired.Regions?.Count == 15, $"colors1 must yield 15 noded faces, got {repaired.Regions?.Count}");
+    Check(colors.Contours.All(c => c.FillRgb is not null) && repaired.Regions!.Select(r => r.Style.FillRgb).Distinct().Count() >= 5, "Associative DXF HATCH colours are inherited");
+    Check(colors.Regions is null && colors.Contours.Count == 12, "Repair leaves original unchanged");
+    var palette = new[] { 0xffff00, 0x00b5e4, 0xff0000, 0x92d050, 0x7030a0, 0xffc000 };
+    repaired = repaired with { Regions = repaired.Regions!.Select((r, i) => r with { Style = new(palette[i % palette.Length], 0x111111, (TatamiPattern)(i % 4), 15 * (i % 6), .6, true, true) }).ToList() };
+    var regionGenerated = EmbroideryGenerator.Generate(repaired, new(Scale: .5, X: 3, Y: 4, Mode: EmbroideryMode.Tatami, StitchLength: 3));
+    var plan = DesignDocument.Parse(regionGenerated.Gcode);
+    Check(plan.Stitches == regionGenerated.StitchCount && plan.ThreadColors.Count >= 12, "Thread metadata and paths retained");
+    Check(plan.Segments.Where(s => !s.Jump).All(s => s.From.DistanceTo(s.To) <= 3.000001), "Regional stitch length bound");
+    Check(regionGenerated.Gcode.Contains("M6") && plan.ThreadColors.Values.Contains(0x111111), "Separate outline thread and M6");
+    foreach (var region in regionGenerated.Artwork.Regions!)
+    {
+        var originalRegion = repaired.Regions!.Single(r => r.Id == region.Id);
+        Check(region.Style == originalRegion.Style, "Transform retains style");
+    }
+    var polyFactory = new NetTopologySuite.Geometries.GeometryFactory();
+    var polygons = repaired.Regions!.Select(r => polyFactory.CreatePolygon(
+        polyFactory.CreateLinearRing(r.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()),
+        r.Rings.Skip(1).Select(h => polyFactory.CreateLinearRing(h.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray())).ToArray())).ToArray();
+    for (int i = 0; i < polygons.Length; i++) for (int j = i + 1; j < polygons.Length; j++)
+        Check(polygons[i].Intersection(polygons[j]).Area < 1e-7, "Repaired faces must not overlap");
+    VectorContour Box(double a, double b, double c, double d) => new([new(a,b),new(c,b),new(c,d),new(a,d),new(a,b)],"test",true);
+    var hole = RegionTopology.Repair(new([Box(0,0,10,10),Box(3,3,7,7)],[],"mm"));
+    Check(hole.Regions!.Count == 1 && hole.Regions[0].Rings.Count == 2 && !RegionTopology.Contains(hole.Regions[0],new(5,5)), "Nested ring remains a hole");
+    var overlap = RegionTopology.Repair(new([Box(0,0,4,4),Box(2,0,6,4)],[],"mm"));
+    Check(overlap.Regions!.Count == 3, "Overlap is split into three faces, including intersection");
+    var bowtie = RegionTopology.Repair(new([new([new(0,0),new(4,4),new(0,4),new(4,0),new(0,0)],"test",true)],[],"mm"));
+    Check(bowtie.Regions!.Count == 2, "Self intersection splits into two faces");
+    var duplicate = RegionTopology.Repair(new([Box(0,0,4,4),Box(0,0,4,4)],[],"mm"));
+    Check(duplicate.Regions!.Count == 1, "Coincident edges dissolved");
+    var touching = RegionTopology.Repair(new([Box(0,0,4,4),Box(4,0,8,4)],[],"mm"));
+    Check(touching.Regions!.Count == 2, "Shared boundary becomes two independent regions");
+    EmbroideryGenerator.Generate(touching,new(Mode:EmbroideryMode.Tatami));
+    var open = RegionTopology.Repair(new([Box(0,0,4,4),new([new(6,0),new(8,0)],"test",false)],[],"mm"));
+    Check(open.Contours.Any(c => !c.Closed), "Open leftovers preserved");
+    var fillPolygons = regionGenerated.Artwork.Regions!.ToDictionary(r => r.Id, r => polyFactory.CreatePolygon(
+        polyFactory.CreateLinearRing(r.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()),
+        r.Rings.Skip(1).Select(h => polyFactory.CreateLinearRing(h.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray())).ToArray()).Buffer(.002));
+    var fillLines = new Dictionary<int,int>(); int activeRegion = 0; bool inFill = false;
+    for (int i = 0; i < plan.Lines.Length; i++)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(plan.Lines[i], @"^\(Region (\d+) (fill|outline)\)$");
+        if (match.Success) { activeRegion = int.Parse(match.Groups[1].Value); inFill = match.Groups[2].Value == "fill"; }
+        if (inFill) fillLines[i] = activeRegion;
+    }
+    foreach (var segment in plan.Segments.Where(s => !s.Jump && fillLines.ContainsKey(s.Line)))
+        foreach (var fraction in new[] { .25, .5, .75 })
+        {
+            var point = polyFactory.CreatePoint(new NetTopologySuite.Geometries.Coordinate(
+                segment.From.X + (segment.To.X-segment.From.X)*fraction, segment.From.Y+(segment.To.Y-segment.From.Y)*fraction));
+            Check(fillPolygons[fillLines[segment.Line]].Covers(point), "Fill stitches remain inside their assigned region");
+        }
+    if (args.Length > 2)
+    {
+        await File.WriteAllTextAsync(args[2],regionGenerated.Gcode);
+        var mini = RegionTopology.Repair(new([Box(0,0,2,2),Box(3,0,5,2)],[],"mm"));
+        mini = mini with { Regions = mini.Regions!.Select((r,i) => r with { Style = new(i == 0 ? 0xff0000 : 0x00bb00,0x111111,Fill:true,Outline:true) }).ToList() };
+        var miniResult = EmbroideryGenerator.Generate(mini,new(Mode:EmbroideryMode.Tatami, RowSpacing:1, StitchLength:1));
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[2])!,"regions-mini.ngc"),miniResult.Gcode);
+    }
+    Console.WriteLine($"Regions: 15 colors1 faces; disjoint interiors, holes, overlaps, self intersections, duplicate edges, styles, transforms, length bound and M6 passed; {regionGenerated.StitchCount} stitches");
+}

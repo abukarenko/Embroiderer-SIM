@@ -15,6 +15,7 @@ public sealed record StitchSegment(PointMm From, PointMm To, bool Jump, int Thre
 /// Future drawing/import tools can create geometry without depending on the UI.</summary>
 public sealed class DesignDocument
 {
+    public IReadOnlyDictionary<int, int> ThreadColors { get; }
     public string Source { get; }
     public IReadOnlyList<StitchSegment> Segments { get; }
     public IReadOnlyList<string> Warnings { get; }
@@ -28,11 +29,12 @@ public sealed class DesignDocument
     public int Stitches => Segments.Count(s => !s.Jump);
     public double ThreadLength => Segments.Where(s => !s.Jump).Sum(s => s.From.DistanceTo(s.To));
 
-    private DesignDocument(string source, List<StitchSegment> segments, List<string> warnings)
-    { Source = source; Lines = source.Replace("\r", "").Split('\n'); Segments = segments; Warnings = warnings; }
+    private DesignDocument(string source, List<StitchSegment> segments, List<string> warnings, Dictionary<int,int> colors)
+    { ThreadColors = colors; Source = source; Lines = source.Replace("\r", "").Split('\n'); Segments = segments; Warnings = warnings; }
 
     public static DesignDocument Parse(string source)
     {
+        var colors = new Dictionary<int,int>();
         var segments = new List<StitchSegment>();
         var warnings = new List<string>();
         var position = new PointMm(0, 0);
@@ -44,6 +46,8 @@ public sealed class DesignDocument
         var lines = source.Replace("\r", "").Split('\n');
         for (var index = 0; index < lines.Length; index++)
         {
+            var colorMatch = Regex.Match(lines[index], @"\(THREAD #([0-9A-Fa-f]{6})\)");
+            if (colorMatch.Success) colors[thread] = int.Parse(colorMatch.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             var line = Regex.Replace(lines[index].Split(';')[0], @"\([^)]*\)", "").ToUpperInvariant();
             if (line.TrimStart().StartsWith('$')) continue;
             var words = Regex.Matches(line, @"([A-Z])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
@@ -74,6 +78,6 @@ public sealed class DesignDocument
             if (position.DistanceTo(target) > 0.00001) segments.Add(new(position, target, motion == 0, thread, index));
             position = target;
         }
-        return new(source, segments, warnings);
+        return new(source, segments, warnings, colors);
     }
 }

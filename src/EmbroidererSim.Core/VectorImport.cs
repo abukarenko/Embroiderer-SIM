@@ -3,8 +3,8 @@ using System.Text;
 
 namespace EmbroidererSim.Core;
 
-public sealed record VectorContour(IReadOnlyList<PointMm> Points, string Layer, bool Closed);
-public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName)
+public sealed record VectorContour(IReadOnlyList<PointMm> Points, string Layer, bool Closed, int? FillRgb = null, int? OutlineRgb = null);
+public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName, IReadOnlyList<EmbroideryRegion>? Regions = null)
 {
     public double MinX => Contours.SelectMany(c => c.Points).Min(p => p.X);
     public double MaxX => Contours.SelectMany(c => c.Points).Max(p => p.X);
@@ -51,7 +51,8 @@ public static class EmbroideryGenerator
             ImportAnchor.DrawingOrigin => origin,
             _ => new PointMm(relative.MinX + relative.Width / 2, relative.MinY + relative.Height / 2)
         };
-        return relative with { Contours = relative.Contours.Select(c => c with
+        PointMm Move(PointMm p) { var q = Linear(p); return new(q.X - anchor.X + options.X, q.Y - anchor.Y + options.Y); }
+        return relative with { Regions = artwork.Regions?.Select(r => r with { Rings = r.Rings.Select(c => c with { Points = c.Points.Select(Move).ToList() }).ToList() }).ToList(), Contours = relative.Contours.Select(c => c with
         {
             Points = c.Points.Select(p => new PointMm(p.X - anchor.X + options.X, p.Y - anchor.Y + options.Y)).ToList()
         }).ToList() };
@@ -109,7 +110,7 @@ public static class EmbroideryGenerator
             points.Reverse();
             var closed = points.Count > 2 && points[0].DistanceTo(points[^1]) <= tolerance;
             if (closed) points[^1] = points[0];
-            result.Add(new(points, path.Layer, closed));
+            result.Add(path with { Points = points, Closed = closed });
         }
         return result;
     }
@@ -158,6 +159,7 @@ public static class EmbroideryGenerator
         var transformed = Transform(input, options);
         if (transformed.Contours.SelectMany(c => c.Points).Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || Math.Abs(p.X) > 1e6 || Math.Abs(p.Y) > 1e6))
             throw new ArgumentException("Рисунок выходит за допустимый диапазон координат");
+        if (transformed.Regions is { Count: > 0 }) return RegionEmbroidery.Generate(transformed, options);
         var contours = options.JoinEndpoints ? Join(transformed.Contours) : transformed.Contours;
         if (options.Mode == EmbroideryMode.Tatami)
             return TatamiFill.Generate(transformed with { Contours = contours }, options);

@@ -22,6 +22,14 @@ internal static class Program
         {
             var path = args[dxfIndex + 1];
             var artwork = DxfReader.Read(root, path).GetAwaiter().GetResult();
+            if (args.Contains("--region-style"))
+            {
+                var region = RegionTopology.Repair(artwork).Regions![0] with { Style = new(0xffd700, 0x111111, TatamiPattern.Diagonal, 45, .4, true, true) };
+                using var style = new RegionStyleDialog(region, new(Mode: EmbroideryMode.Tatami));
+                using var captureTimer = new System.Windows.Forms.Timer { Interval = 700 };
+                captureTimer.Tick += (_, _) => { captureTimer.Stop(); using var bitmap = new Bitmap(style.Width, style.Height); style.DrawToBitmap(bitmap, new Rectangle(0,0,style.Width,style.Height)); bitmap.Save(args[captureIndex + 1]); style.Close(); };
+                style.Shown += (_, _) => captureTimer.Start(); Application.Run(style); return;
+            }
             using var dialog = new DxfImportDialog(root, path, artwork, 500, 860, 740);
             if (args.Contains("--tatami")) dialog.Shown += (_, _) => dialog.ShowTatamiPreview();
             using var timer = new System.Windows.Forms.Timer { Interval = 1200 };
@@ -32,7 +40,11 @@ internal static class Program
                 dialog.DrawToBitmap(bitmap, new Rectangle(0, 0, dialog.Width, dialog.Height));
                 bitmap.Save(args[captureIndex + 1]); dialog.Close();
             };
-            dialog.Shown += (_, _) => timer.Start();
+            dialog.Shown += async (_, _) =>
+            {
+                if (args.Contains("--repair")) await dialog.ShowRegionsPreview(args.Contains("--color-regions"));
+                timer.Start();
+            };
             Application.Run(dialog); return;
         }
         using var form = new MainForm(root, args);
