@@ -1,0 +1,338 @@
+using System.Globalization;
+using System.Text.Json;
+using EmbroidererSim.Core;
+
+namespace EmbroidererSim;
+
+internal sealed class MainForm : Form
+{
+    private readonly string root;
+    private readonly string[] arguments;
+    private readonly FirmwareSession session = new();
+    private readonly StitchCanvas canvas = new();
+    private readonly NeedlePanel needle = new();
+    private readonly RichTextBox code = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), BorderStyle = BorderStyle.None, WordWrap = false, AcceptsTab = true, HideSelection = false, SelectionBackColor = Color.FromArgb(225, 238, 218), BackColor = Color.FromArgb(250, 251, 248), ForeColor = Color.FromArgb(48, 68, 61), DetectUrls = false };
+    private readonly RichTextBox journal = new() { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 9), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(29, 42, 38), ForeColor = Color.FromArgb(211, 224, 214), WordWrap = false };
+    private readonly Label state = new() { Text = "Подготовка…", AutoSize = false, Height = 42, Font = new Font("Segoe UI Semibold", 15), Dock = DockStyle.Top, ForeColor = Color.FromArgb(17, 119, 113), Padding = new Padding(12, 8, 0, 0) };
+    private readonly Label coordinates = new() { Text = "X   0.000 мм\nY   0.000 мм", Height = 66, Dock = DockStyle.Top, Font = new Font("Consolas", 15), Padding = new Padding(14, 8, 0, 0) };
+    private readonly Label metrics = new() { Height = 100, Dock = DockStyle.Top, Font = new Font("Segoe UI", 10), Padding = new Padding(14, 4, 0, 0) };
+    private readonly Label designInfo = new() { Height = 98, Dock = DockStyle.Top, Padding = new Padding(14, 8, 0, 0), Font = new Font("Segoe UI", 9) };
+    private readonly Label fileLabel = new() { AutoSize = true, ForeColor = Color.FromArgb(169, 194, 179), Font = new Font("Segoe UI", 9), Dock = DockStyle.Bottom, Padding = new Padding(20, 0, 0, 9) };
+    private readonly ToolStripStatusLabel footer = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft, Text = "Настоящая прошивка ARM · модель механики" };
+    private readonly ToolStripStatusLabel pointer = new() { Text = "X / Y · мм" };
+    private readonly ToolStripProgressBar progress = new() { Width = 180 };
+    private readonly Label activeLine = new() { Dock = DockStyle.Top, Height = 30, Padding = new Padding(8, 5, 0, 0), Text = "G-code · ещё не запущен", ForeColor = Color.FromArgb(99, 121, 111) };
+    private readonly DataGridView settingsGrid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false, BackgroundColor = Color.White, BorderStyle = BorderStyle.None, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, SelectionMode = DataGridViewSelectionMode.CellSelect };
+    private readonly ComboBox needleMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 177 };
+    private readonly ToolStripComboBox variant = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 88 };
+    private readonly ToolStripComboBox speed = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 65 };
+    private readonly NumericUpDown maxRpm = new() { Minimum = 120, Maximum = 3000, Value = 1000, Increment = 100, Width = 100 };
+    private readonly Button hardwareButton = new() { Text = "Пауза / Пуск · IN3", Font = new Font("Segoe UI", 9), Height = 34, Dock = DockStyle.Top, FlatStyle = FlatStyle.Flat };
+    private readonly ToolStripButton run, pause, step, reset, importDxf;
+    private readonly Button applySettings = new() { Text = "Записать настройки в симулятор", Height = 34, Dock = DockStyle.Bottom, FlatStyle = FlatStyle.Flat };
+    private bool ready, started, loadingSettings, settingsDirty, closing;
+    private JsonElement? latest;
+    private int previousLine = -2;
+    private string fileName = "Демонстрация · два цвета";
+    private DesignDocument document = DesignDocument.Parse("");
+    private string? capturePath;
+    private readonly System.Windows.Forms.Timer captureTimer = new() { Interval = 10000 };
+
+    public MainForm(string root, string[] arguments)
+    {
+        Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+        this.root = root; this.arguments = arguments;
+        Text = "Вышиватель SIM 0.2.1 · виртуальная вышивальная машина";
+        Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
+        Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
+        AutoScaleMode = AutoScaleMode.Dpi;
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(0), Margin = new Padding(0) };
+        layout.RowStyles.Add(new(SizeType.Absolute, 76)); layout.RowStyles.Add(new(SizeType.Absolute, 46));
+        layout.RowStyles.Add(new(SizeType.Percent, 100)); layout.RowStyles.Add(new(SizeType.Absolute, 32));
+        Controls.Add(layout);
+        var header = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 49, 41), Margin = new Padding(0) };
+        header.Controls.Add(new Label { Text = "ВЫШИВАТЕЛЬ  /  SIM", AutoSize = true, ForeColor = Color.FromArgb(242, 246, 230), Font = new Font("Segoe UI Semibold", 21), Location = new Point(18, 8) });
+        header.Controls.Add(new Label { Text = "ARM  ·  прошивка 0.4.0  ·  виртуальный стенд", AutoSize = true, ForeColor = Color.FromArgb(162, 193, 175), Font = new Font("Segoe UI", 10), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(950, 24) });
+        var firmwareLabel = header.Controls.OfType<Label>().First(label => label.Text.StartsWith("ARM"));
+        firmwareLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        header.Resize += (_, _) => firmwareLabel.Left = Math.Max(420, header.ClientSize.Width - firmwareLabel.PreferredWidth - 22);
+        header.Controls.Add(fileLabel); layout.Controls.Add(header, 0, 0);
+
+        var toolbar = new ToolStrip { Dock = DockStyle.Fill, GripStyle = ToolStripGripStyle.Hidden, BackColor = Color.White, Padding = new Padding(12, 6, 8, 5), Font = new Font("Segoe UI", 10), ImageScalingSize = new Size(20, 20) };
+        ToolStripButton Add(string title, Func<Task> action)
+        { var button = new ToolStripButton(title) { Margin = new Padding(2, 0, 5, 0), Padding = new Padding(7, 2, 7, 2) }; button.Click += async (_, _) => await Guard(action); toolbar.Items.Add(button); return button; }
+        Add("Открыть…", Open); importDxf = Add("Импорт DXF…", ImportDxf); Add("Сохранить…", Save);
+        toolbar.Items.Add(new ToolStripSeparator());
+        run = Add("▶  Пуск", Run); run.BackColor = Color.FromArgb(220, 238, 224);
+        pause = Add("Ⅱ  Пауза", () => Send(new { op = "pause" }));
+        step = Add("1 стежок", Step);
+        reset = Add("Сброс", Reset);
+        toolbar.Items.Add(new ToolStripSeparator());
+        toolbar.Items.Add(new ToolStripLabel("Прошивка")); variant.Items.AddRange(["manual", "auto"]); variant.SelectedIndex = 0; toolbar.Items.Add(variant);
+        toolbar.Items.Add(new ToolStripLabel("Время")); speed.Items.AddRange(["0.25×", "0.5×", "1×", "2×", "4×", "8×", "16×"]); speed.SelectedIndex = 2; toolbar.Items.Add(speed);
+        Add("Вписать", () => { canvas.Fit(); return Task.CompletedTask; });
+        layout.Controls.Add(toolbar, 0, 1);
+
+        var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(12, 8, 12, 6), Margin = new Padding(0) };
+        body.ColumnStyles.Add(new(SizeType.Absolute, 226)); body.ColumnStyles.Add(new(SizeType.Percent, 100)); body.ColumnStyles.Add(new(SizeType.Absolute, 364));
+        layout.Controls.Add(body, 0, 2);
+        var side = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
+        var info = new Panel { Height = 205, Dock = DockStyle.Top }; info.Controls.Add(metrics); info.Controls.Add(coordinates); info.Controls.Add(state);
+        var mechanics = new Panel { Height = 120, Dock = DockStyle.Top, Padding = new Padding(14, 6, 14, 6) };
+        mechanics.Controls.Add(hardwareButton);
+        var modeRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 66 };
+        modeRow.Controls.Add(new Label { Text = "Датчик иглы IN4", AutoSize = true });
+        needleMode.Items.AddRange(["Автоматический", "Застрял: поднята", "Застрял: в ткани"]); needleMode.SelectedIndex = 0; modeRow.Controls.Add(needleMode); mechanics.Controls.Add(modeRow);
+        var legend = new Label { Text = "● стежки   ┄ G0   × обрезка\nПяльцы: 200 × 200 мм\n* PWM → В: расчёт, не измерение", Dock = DockStyle.Top, Height = 80, Padding = new Padding(14, 12, 0, 0), ForeColor = Color.FromArgb(101, 122, 108), Font = new Font("Segoe UI", 9) };
+        side.Controls.Add(legend); side.Controls.Add(designInfo); side.Controls.Add(mechanics); side.Controls.Add(needle); side.Controls.Add(info); body.Controls.Add(side, 0, 0);
+
+        var field = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 0), BackColor = Color.White };
+        var fieldTools = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(10, 6, 0, 0), BackColor = Color.White };
+        fieldTools.Controls.Add(new Label { Text = "ПОЛЕ ВЫШИВКИ", Font = new Font("Segoe UI Semibold", 9), AutoSize = true, Margin = new Padding(0, 1, 16, 0) });
+        var jumps = new CheckBox { Text = "Переходы", Checked = true, AutoSize = true };
+        jumps.CheckedChanged += (_, _) => { canvas.ShowJumps = jumps.Checked; canvas.Invalidate(); };
+        var plan = new CheckBox { Text = "План", Checked = true, AutoSize = true };
+        plan.CheckedChanged += (_, _) => { canvas.ShowPlan = plan.Checked; canvas.Invalidate(); };
+        fieldTools.Controls.Add(jumps); fieldTools.Controls.Add(plan);
+        field.Controls.Add(canvas); field.Controls.Add(fieldTools); body.Controls.Add(field, 1, 0);
+        canvas.PointerChanged += text => pointer.Text = text;
+
+        var tabs = new TabControl { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10), Margin = new Padding(0) };
+        var sourceTab = new TabPage("G-code") { Padding = new Padding(8), BackColor = Color.White };
+        var applyCode = new Button { Text = "Применить текст и обновить план", Dock = DockStyle.Bottom, Height = 34, FlatStyle = FlatStyle.Flat };
+        applyCode.Click += async (_, _) => await Guard(async () => { SetDocument(code.Text); await Reset(); });
+        sourceTab.Controls.Add(code); sourceTab.Controls.Add(activeLine); sourceTab.Controls.Add(applyCode);
+        var logTab = new TabPage("Журнал") { Padding = new Padding(4) };
+        var input = new TextBox { Dock = DockStyle.Bottom, PlaceholderText = "Команда + Enter, например $$ или M8", Font = new Font("Consolas", 10) };
+        input.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; var text = input.Text.Trim(); input.Clear(); if (text.Length > 0) await Guard(() => Send(new { op = "command", text })); } };
+        logTab.Controls.Add(journal); logTab.Controls.Add(input);
+        var settingsTab = BuildSettingsTab();
+        tabs.TabPages.Add(sourceTab); tabs.TabPages.Add(logTab); tabs.TabPages.Add(settingsTab); body.Controls.Add(tabs, 2, 0);
+        var statusBar = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = Color.FromArgb(230, 237, 229), Font = new Font("Segoe UI", 9) };
+        statusBar.Items.Add(footer); statusBar.Items.Add(pointer); statusBar.Items.Add(progress); layout.Controls.Add(statusBar, 0, 3);
+
+        session.Message += message => Post(() => Receive(message));
+        session.Diagnostic += message => Post(() => Log(message));
+        variant.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(Reset); };
+        speed.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "speed", value = double.Parse(speed.Text.TrimEnd('×'), CultureInfo.InvariantCulture) })); };
+        needleMode.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] })); };
+        hardwareButton.MouseDown += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = true })); };
+        hardwareButton.MouseUp += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = false })); };
+        hardwareButton.MouseCaptureChanged += async (_, _) => { if (ready && !hardwareButton.Capture) await Guard(() => Send(new { op = "button", pressed = false })); };
+        FormClosing += (_, _) => { closing = true; captureTimer.Stop(); session.Dispose(); };
+        Shown += async (_, _) => await Guard(() =>
+        {
+            session.Start(root, "manual");
+            return Task.CompletedTask;
+        });
+        SetDocument(File.ReadAllText(Path.Combine(root, "examples", "flower.ngc")));
+        var captureIndex = Array.IndexOf(arguments, "--capture");
+        if (captureIndex >= 0 && captureIndex + 1 < arguments.Length) capturePath = arguments[captureIndex + 1];
+        captureTimer.Tick += (_, _) =>
+        {
+            captureTimer.Stop();
+            if (capturePath is not null)
+            {
+                using var bitmap = new Bitmap(Width, Height); DrawToBitmap(bitmap, new Rectangle(0, 0, Width, Height));
+                bitmap.Save(capturePath); Close();
+            }
+        };
+        UpdateButtons();
+    }
+
+    private TabPage BuildSettingsTab()
+    {
+        var tab = new TabPage("Настройки") { Padding = new Padding(8), BackColor = Color.White };
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "id", HeaderText = "$", FillWeight = 28, ReadOnly = true });
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "Назначение", FillWeight = 142, ReadOnly = true });
+        settingsGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "value", HeaderText = "Значение", FillWeight = 65 });
+        string[] names = ["Обрезка, %", "Нейтраль, %", "Длинный стежок, %", "Короткий стежок, %", "Старт, % (0 = $35)", "Автозапуск, 0/1", "Порог G0, мм (0 = выкл.)", "Хвостик, 0–10 ст.", "Монохром, 0/1"];
+        for (var i = 0; i < names.Length; i++) settingsGrid.Rows.Add((i + 33).ToString(), names[i], "—");
+        settingsGrid.RowTemplate.Height = 28;
+        settingsGrid.CellValueChanged += (_, _) => { if (!loadingSettings) settingsDirty = true; };
+        settingsGrid.DataError += (_, e) => { e.ThrowException = false; };
+        var model = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 100, FlowDirection = FlowDirection.TopDown, Padding = new Padding(0, 7, 0, 0) };
+        model.Controls.Add(new Label { Text = "Модель привода: максимум, ст/мин", AutoSize = true }); model.Controls.Add(maxRpm);
+        model.Controls.Add(new Label { Text = "Это модель, а не калибровка сервопривода", AutoSize = true, Font = new Font("Segoe UI", 8), ForeColor = Color.Gray });
+        maxRpm.ValueChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "rpm", value = (double)maxRpm.Value })); };
+        applySettings.Click += async (_, _) => await Guard(async () =>
+        {
+            settingsGrid.EndEdit();
+            var commands = new List<string>();
+            foreach (DataGridViewRow row in settingsGrid.Rows)
+            {
+                var text = Convert.ToString(row.Cells[2].Value, CultureInfo.InvariantCulture)?.Replace(',', '.') ?? "";
+                if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value)) throw new FormatException("Проверьте числовое значение $" + row.Cells[0].Value);
+                commands.Add("$" + row.Cells[0].Value + "=" + text);
+            }
+            foreach (var text in commands) await Send(new { op = "command", text });
+            settingsDirty = false;
+        });
+        tab.Controls.Add(settingsGrid); tab.Controls.Add(model); tab.Controls.Add(applySettings);
+        tab.Controls.Add(new Label { Text = "Параметры настоящей прошивки.\nПрименять при остановленном приводе.", Height = 52, Dock = DockStyle.Top, ForeColor = Color.FromArgb(99, 121, 111) });
+        return tab;
+    }
+
+    private void Post(Action action) { if (!closing && IsHandleCreated) BeginInvoke(() => { if (!closing) action(); }); }
+    private Task Send(object command) => session.Send(command);
+    private async Task Guard(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or FormatException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException or JsonException)
+        { Log("Ошибка: " + ex.Message); footer.Text = ex.Message; }
+    }
+
+    private void SetDocument(string source)
+    {
+        document = DesignDocument.Parse(source); code.Text = source; canvas.SetDocument(document); started = false; previousLine = -2;
+        fileLabel.Text = fileName;
+        designInfo.Text = $"ПЛАН G-CODE\n{document.Stitches:N0} стежков\n{document.Width:F1} × {document.Height:F1} мм\nНить по плану: {document.ThreadLength:F0} мм";
+        foreach (var warning in document.Warnings) Log(warning);
+        UpdateButtons();
+    }
+
+    private async Task Open()
+    {
+        using var dialog = new OpenFileDialog { Filter = "G-code и DXF|*.ngc;*.gcode;*.nc;*.tap;*.txt;*.dxf|DXF|*.dxf|Все файлы|*.*", Title = "Открыть программу вышивки" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (Path.GetExtension(dialog.FileName).Equals(".dxf", StringComparison.OrdinalIgnoreCase)) { await ImportDxfFile(dialog.FileName); return; }
+        fileName = Path.GetFileName(dialog.FileName); SetDocument(await File.ReadAllTextAsync(dialog.FileName));
+        if (ready) await Reset();
+    }
+
+    private async Task ImportDxf()
+    {
+        using var dialog = new OpenFileDialog { Filter = "DXF|*.dxf|Все файлы|*.*", Title = "Импорт векторного рисунка", InitialDirectory = Path.Combine(root, "examples") };
+        if (dialog.ShowDialog(this) == DialogResult.OK) await ImportDxfFile(dialog.FileName);
+    }
+
+    private async Task ImportDxfFile(string path)
+    {
+        if (latest?.GetProperty("running").GetBoolean() == true) { footer.Text = "Перед импортом DXF выполните сброс симулятора"; return; }
+        footer.Text = "Чтение DXF…"; UseWaitCursor = true;
+        VectorArtwork vector;
+        try { vector = await DxfReader.Read(root, path); }
+        finally { UseWaitCursor = false; }
+        var settings = latest?.GetProperty("settings");
+        var neutral = (int)Math.Round((settings?.GetProperty("34").GetDouble() ?? 50) * 10);
+        var maximum = (int)Math.Round((settings?.GetProperty("36").GetDouble() ?? 86) * 10);
+        var speed = (int)Math.Round((settings?.GetProperty("35").GetDouble() ?? 74) * 10);
+        using var import = new DxfImportDialog(root, path, vector, neutral, maximum, speed);
+        if (import.ShowDialog(this) != DialogResult.OK || import.Result is not { } result) { footer.Text = "Импорт DXF отменён"; return; }
+        fileName = Path.GetFileNameWithoutExtension(path) + ".ngc · из DXF";
+        SetDocument(result.Gcode);
+        foreach (var warning in result.Artwork.Warnings) Log(warning);
+        Log($"DXF: {result.ContourCount} контуров, {result.StitchCount} стежков");
+        if (ready) await Reset();
+    }
+
+    private async Task Save()
+    {
+        using var dialog = new SaveFileDialog { Filter = "G-code|*.ngc|Все файлы|*.*", FileName = "embroidery.ngc" };
+        if (dialog.ShowDialog(this) == DialogResult.OK) { await File.WriteAllTextAsync(dialog.FileName, code.Text); footer.Text = "Сохранено: " + dialog.FileName; }
+    }
+
+    private async Task Reset()
+    {
+        started = false; latest = null; previousLine = -2; canvas.Executed.Clear(); canvas.Cuts.Clear(); canvas.Position = new(); canvas.Invalidate();
+        await Send(new { op = "reset", variant = variant.Text });
+        await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
+        await Send(new { op = "rpm", value = (double)maxRpm.Value });
+        await Send(new { op = "load", text = document.Source });
+        UpdateButtons();
+    }
+
+    private async Task Run()
+    {
+        if (latest is JsonElement snapshot && snapshot.GetProperty("state").GetInt32() == 16) { await Send(new { op = "resume" }); return; }
+        if (latest is JsonElement old && old.GetProperty("finished").GetBoolean()) await Reset();
+        if (code.Text != document.Source) { SetDocument(code.Text); await Reset(); }
+        started = true; await Send(new { op = "start" }); UpdateButtons();
+    }
+
+    private async Task Step()
+    {
+        if (latest is JsonElement old && old.GetProperty("finished").GetBoolean()) await Reset();
+        if (code.Text != document.Source) { SetDocument(code.Text); await Reset(); }
+        started = true; await Send(new { op = "step" }); UpdateButtons();
+    }
+
+    private void Receive(JsonElement message)
+    {
+        var type = message.GetProperty("type").GetString();
+        switch (type)
+        {
+            case "ready":
+                ready = true; Log("ARM-симулятор готов · прошивка 0.4.0");
+                _ = Guard(async () =>
+                {
+                    await Send(new { op = "load", text = document.Source });
+                    if (capturePath is not null) { await Run(); captureTimer.Start(); }
+                });
+                UpdateButtons(); break;
+            case "state":
+                latest = message; UpdateState(message); break;
+            case "stitch":
+                canvas.Executed.Add(new(new(message.GetProperty("x0").GetDouble(), message.GetProperty("y0").GetDouble()),
+                    new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble()), false,
+                    message.GetProperty("color").GetInt32(), message.GetProperty("line").GetInt32()));
+                canvas.Invalidate(); break;
+            case "trim": canvas.Cuts.Add(new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble())); canvas.Invalidate(); Log("Обрезка нити"); break;
+            case "serial": Log("← " + message.GetProperty("text").GetString()); break;
+            case "command": Log($"{message.GetProperty("line").GetInt32() + 1,5} → {message.GetProperty("text").GetString()}"); break;
+            case "reset": Log("Сброс · настройки прошивки сохранены в текущей сессии"); break;
+            case "error": Log("Ошибка: " + message.GetProperty("text").GetString()); footer.Text = message.GetProperty("text").GetString(); break;
+            case "fatal": ready = false; state.Text = "Ошибка запуска"; Log(message.GetProperty("text").GetString() ?? "Ошибка"); UpdateButtons(); break;
+        }
+    }
+
+    private void UpdateState(JsonElement s)
+    {
+        var firmwareState = s.GetProperty("state").GetInt32();
+        state.Text = s.GetProperty("status").GetString();
+        state.ForeColor = firmwareState == 16 ? Color.FromArgb(194, 99, 58) : Color.FromArgb(17, 119, 113);
+        var x = s.GetProperty("x").GetDouble(); var y = s.GetProperty("y").GetDouble(); var pwm = s.GetProperty("pwm").GetInt32();
+        coordinates.Text = $"X {x,8:F3} мм\nY {y,8:F3} мм";
+        metrics.Text = $"PWM  {pwm / 10.0:F1}%  ·  {pwm * 0.005:F2} В*\nСтежки  {s.GetProperty("stitches").GetInt32()}    Обрезки  {s.GetProperty("trims").GetInt32()}\nЦиклы иглы  {s.GetProperty("cycles").GetInt32()}\nВремя модели  {s.GetProperty("simSeconds").GetDouble():F1} с";
+        needle.Phase = s.GetProperty("phase").GetDouble(); needle.Down = s.GetProperty("needleDown").GetBoolean(); needle.Motor = s.GetProperty("motor").GetBoolean();
+        needle.Lamp = s.GetProperty("lamp").GetBoolean(); needle.Tail = s.GetProperty("tail").GetBoolean(); needle.Invalidate();
+        canvas.Position = new(x, y); canvas.NeedleDown = needle.Down; canvas.ActiveLine = s.GetProperty("line").GetInt32(); canvas.Invalidate();
+        var line = s.GetProperty("line").GetInt32();
+        if (line != previousLine && line >= 0 && line < code.Lines.Length)
+        {
+            previousLine = line; activeLine.Text = $"Выполняется строка {line + 1} из {document.Lines.Length}";
+            var first = code.GetFirstCharIndexFromLine(line);
+            if (first >= 0 && (code.ReadOnly || started)) { code.Select(first, code.Lines[line].Length); code.ScrollToCaret(); }
+        }
+        progress.Value = s.GetProperty("total").GetInt32() == 0 ? 0 : Math.Clamp((s.GetProperty("ack").GetInt32() + 1) * 100 / Math.Max(1, document.Lines.Length), 0, 100);
+        if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; activeLine.Text = "Программа завершена"; }
+        footer.Text = needle.Tail ? "Обрежьте хвостик и нажмите Пуск или кнопку IN3" : $"{variant.Text} · ARM ELF 0.4.0 · {state.Text}";
+        if (!settingsDirty && !settingsGrid.IsCurrentCellInEditMode)
+        {
+            loadingSettings = true;
+            foreach (DataGridViewRow row in settingsGrid.Rows)
+                if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value)) row.Cells[2].Value = value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
+            loadingSettings = false;
+        }
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        var isRunning = latest?.GetProperty("running").GetBoolean() ?? false;
+        var onHold = latest?.GetProperty("state").GetInt32() == 16;
+        run.Enabled = ready && (!isRunning || onHold); run.Text = onHold ? "▶  Продолжить" : "▶  Пуск";
+        pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && (!isRunning || onHold); reset.Enabled = ready;
+        variant.Enabled = !isRunning; importDxf.Enabled = ready && !isRunning; hardwareButton.Enabled = ready;
+        code.ReadOnly = started && isRunning;
+        applySettings.Enabled = ready && !isRunning && !(latest?.GetProperty("motor").GetBoolean() ?? false) && !onHold;
+        settingsGrid.ReadOnly = !applySettings.Enabled;
+    }
+
+    private void Log(string text)
+    {
+        if (journal.TextLength > 180000) journal.Text = journal.Text[^90000..];
+        journal.AppendText(text + Environment.NewLine); journal.SelectionStart = journal.TextLength; journal.ScrollToCaret();
+    }
+}

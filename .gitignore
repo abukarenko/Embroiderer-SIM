@@ -1,0 +1,12 @@
+dist/
+**/bin/
+**/obj/
+**/__pycache__/
+artifacts/
+runtime.json
+data/
+*.user
+.venv/
+
+.cache/
+release/

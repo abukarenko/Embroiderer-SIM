@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Product>Вышиватель SIM</Product>
+    <Version>0.2.1</Version>
+    <ApplicationIcon>../../assets/embroiderer.ico</ApplicationIcon>
+    <AssemblyName>EmbroidererSim</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../EmbroidererSim.Core/EmbroidererSim.Core.csproj" /></ItemGroup>
+</Project>

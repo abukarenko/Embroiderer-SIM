@@ -1,0 +1,10 @@
+{
+  "source": "https://github.com/abukarenko/Embroiderer_GRBL",
+  "firmware": "Embroiderer 0.4.0",
+  "engine": "Unicorn ARM Thumb Cortex-M3",
+  "artifacts": {
+    "manual": "354b98135991b9f59eeafd9c7adebbce22271710e00b666a381b81e9c517c175",
+    "auto": "b4c3a31486a506c85bf5e27d137f89ecabd98ec0dcad0348e5f485ca7772d853"
+  },
+  "sourceCommit": "e9a359609a81b90b12d15e39507ec0793b0a55e6"
+}
