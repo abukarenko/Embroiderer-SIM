@@ -4,7 +4,7 @@ using System.Text;
 namespace EmbroidererSim.Core;
 
 public sealed record VectorContour(IReadOnlyList<PointMm> Points, string Layer, bool Closed, int? FillRgb = null, int? OutlineRgb = null);
-public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName, IReadOnlyList<EmbroideryRegion>? Regions = null)
+public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName, IReadOnlyList<EmbroideryRegion>? Regions = null, IReadOnlyDictionary<string, bool>? TrajectoryEnabled = null)
 {
     public double MinX => Contours.SelectMany(c => c.Points).Min(p => p.X);
     public double MaxX => Contours.SelectMany(c => c.Points).Max(p => p.X);
@@ -43,7 +43,7 @@ public static class EmbroideryGenerator
             var y = (p.Y - cy) * options.Scale;
             return new(x * cos - y * sin, x * sin + y * cos);
         }
-        var relative = new VectorArtwork(artwork.Contours.Select(c => c with { Points = c.Points.Select(Linear).ToList() }).ToList(), artwork.Warnings, artwork.UnitsName);
+        var relative = new VectorArtwork(artwork.Contours.Select(c => c with { Points = c.Points.Select(Linear).ToList() }).ToList(), artwork.Warnings, artwork.UnitsName, TrajectoryEnabled: artwork.TrajectoryEnabled);
         var origin = Linear(new(0, 0));
         var anchor = options.Anchor switch
         {

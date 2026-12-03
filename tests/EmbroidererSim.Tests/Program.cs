@@ -1,4 +1,4 @@
-using EmbroidererSim.Core;
+﻿using EmbroidererSim.Core;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 var d = DesignDocument.Parse("G21G90\nG0X10Y5\nG1X11F1000\nG91\nG1Y2\nM6\nG1X-1\nG92X0Y0\nG90\nG1X1Y1");
@@ -134,6 +134,20 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     var touching = RegionTopology.Repair(new([Box(0,0,4,4),Box(4,0,8,4)],[],"mm"));
     Check(touching.Regions!.Count == 2, "Shared boundary becomes two independent regions");
     EmbroideryGenerator.Generate(touching,new(Mode:EmbroideryMode.Tatami));
+    var pathOptions = new ImportOptions(Mode:EmbroideryMode.Tatami, OutlineAfter:true);
+    var paths = TrajectoryPlanner.Build(touching,pathOptions);
+    Check(paths.Count(p => !p.Fill) == 4, "Shared edge splits both rings into separate boundary chains");
+    var unique = TrajectoryPlanner.RemoveDuplicateOutlines(touching,pathOptions,out var removedPaths);
+    Check(removedPaths == 1, "Shared boundary removed exactly once regardless of direction");
+    Check(TrajectoryPlanner.Build(unique,pathOptions).Count(p => p.Fill && p.Enabled) == 2, "Dedup preserves both fills");
+    TrajectoryPlanner.RemoveDuplicateOutlines(unique,pathOptions,out var removedAgain);
+    Check(removedAgain == 0, "Dedup is idempotent");
+    var disabled = paths.First(p => !p.Fill);
+    var excluded = touching with { TrajectoryEnabled = new Dictionary<string,bool> { [disabled.Id] = false } };
+    var excludedPlan = DesignDocument.Parse(EmbroideryGenerator.Generate(excluded,pathOptions).Gcode);
+    Check(!excludedPlan.Segments.Any(s => s.PathId == disabled.Id), "Disabled path never reaches G-code");
+    Check(excludedPlan.Segments.Any(s => s.PathId == paths.First(p => p.Fill).Id), "Fill path metadata preserved");
+
     var open = RegionTopology.Repair(new([Box(0,0,4,4),new([new(6,0),new(8,0)],"test",false)],[],"mm"));
     Check(open.Contours.Any(c => !c.Closed), "Open leftovers preserved");
     var fillPolygons = regionGenerated.Artwork.Regions!.ToDictionary(r => r.Id, r => polyFactory.CreatePolygon(

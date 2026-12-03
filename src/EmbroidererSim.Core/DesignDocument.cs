@@ -8,7 +8,7 @@ public readonly record struct PointMm(double X, double Y)
     public double DistanceTo(PointMm p) => Math.Sqrt(Math.Pow(X - p.X, 2) + Math.Pow(Y - p.Y, 2));
 }
 
-public sealed record StitchSegment(PointMm From, PointMm To, bool Jump, int Thread, int Line);
+public sealed record StitchSegment(PointMm From, PointMm To, bool Jump, int Thread, int Line, string? PathId = null);
 
 /// <summary>Editable design geometry and source are independent of firmware execution.
 /// The parser provides a preview only; ARM firmware is the execution authority.
@@ -43,9 +43,12 @@ public sealed class DesignDocument
         double unit = 1;
         var motion = 1;
         var thread = 0;
+        string? pathId = null;
         var lines = source.Replace("\r", "").Split('\n');
         for (var index = 0; index < lines.Length; index++)
         {
+            var pathMatch = Regex.Match(lines[index], @"^\(PATH ([A-Z0-9:]+)\)$");
+            if (pathMatch.Success) pathId = pathMatch.Groups[1].Value;
             var colorMatch = Regex.Match(lines[index], @"\(THREAD #([0-9A-Fa-f]{6})\)");
             if (colorMatch.Success) colors[thread] = int.Parse(colorMatch.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             var line = Regex.Replace(lines[index].Split(';')[0], @"\([^)]*\)", "").ToUpperInvariant();
@@ -75,7 +78,7 @@ public sealed class DesignDocument
                                      ys.Count == 0 ? position.Y : ys[^1].Value * unit + (absolute ? offset.Y : position.Y));
             if (!double.IsFinite(target.X) || !double.IsFinite(target.Y) || Math.Abs(target.X) > 1e6 || Math.Abs(target.Y) > 1e6)
             { warnings.Add($"Строка {index + 1}: координаты вне диапазона предпросмотра"); continue; }
-            if (position.DistanceTo(target) > 0.00001) segments.Add(new(position, target, motion == 0, thread, index));
+            if (position.DistanceTo(target) > 0.00001) segments.Add(new(position, target, motion == 0, thread, index, pathId));
             position = target;
         }
         return new(source, segments, warnings, colors);

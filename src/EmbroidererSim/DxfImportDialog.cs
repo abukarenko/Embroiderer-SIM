@@ -8,8 +8,8 @@ internal sealed class DxfImportDialog : Form
     private VectorArtwork artwork;
     private VectorArtwork? beforeRepair, selectable;
     private readonly ContextMenuStrip regionMenu = new();
-    private readonly ListBox regionList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
-    private sealed record RegionChoice(int Id, string Label) { public override string ToString() => Label; }
+    private readonly DataGridView trajectoryGrid = new() { Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = Color.White };
+    private bool refreshingTrajectories;
     private readonly Button repair = new() { Text = "Исправить", AutoSize = true, Height = 35 };
     private readonly Button undoRepair = new() { Text = "Отменить исправление", AutoSize = true, Height = 35, Enabled = false };
     private readonly int neutral, maximum;
@@ -103,13 +103,40 @@ internal sealed class DxfImportDialog : Form
         var help = new Label { AutoSize = true, MaximumSize = new Size(290, 0), Margin = new Padding(0, 15, 0, 0), Text = "Ряды идут змейкой. Вложенные контуры — отверстия, независимо от слоя.\n\nОранжевые стежки короче желаемого минимума. Максимум задаётся на вкладке «Рисунок» и проверяется после округления.\n\nПодстил: шаг рядов ×3, направление +90°. Обводка и открытые линии вышиваются после заливки.\n\nОбрезки выполняются между отдельными участками, а не между рядами." };
         fillTable.Controls.Add(help, 0, 7); fillTable.SetColumnSpan(help, 2);
         fillPage.Controls.Add(fillTable); parameterTabs.TabPages.Add(basicPage); parameterTabs.TabPages.Add(fillPage);
-        var regionsPage = new TabPage("Области") { BackColor = Color.White, Padding = new Padding(8) };
-        var editRegion = new Button { Text = "Цвет и параметры области…", Dock = DockStyle.Bottom, Height = 36 };
-        var regionHelp = new Label { Text = "Выберите область в списке или нажмите ПКМ внутри неё. Список позволяет найти даже очень маленькие участки.", Dock = DockStyle.Top, Height = 75 };
-        regionsPage.Controls.Add(regionList); regionsPage.Controls.Add(editRegion); regionsPage.Controls.Add(regionHelp); parameterTabs.TabPages.Add(regionsPage);
-        regionList.SelectedIndexChanged += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) { preview.SelectedRegion = choice.Id; preview.Invalidate(); } };
-        editRegion.Click += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) EditProperties(choice.Id); };
-        regionList.DoubleClick += (_, _) => { if (regionList.SelectedItem is RegionChoice choice) EditProperties(choice.Id); };
+        var regionsPage = new TabPage("Траектории") { BackColor = Color.White, Padding = new Padding(6) };
+        var editRegion = new Button { Text = "Цвет и параметры области…", Dock = DockStyle.Bottom, Height = 34 };
+        var regionHelp = new Label { Text = "Галка — вышивать. Строка подсвечивает только выбранную траекторию. Заливка и участки обводки отключаются отдельно.", Dock = DockStyle.Top, Height = 83 };
+        trajectoryGrid.Font = new Font("Segoe UI", 9);
+        trajectoryGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "enabled", HeaderText = "✓", FillWeight = 30 });
+        trajectoryGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "region", HeaderText = "№", FillWeight = 30, ReadOnly = true });
+        trajectoryGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "path", HeaderText = "Траектория", FillWeight = 110, ReadOnly = true });
+        trajectoryGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "color", HeaderText = "Нить", FillWeight = 45, ReadOnly = true });
+        trajectoryGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "length", HeaderText = "мм", FillWeight = 50, ReadOnly = true });
+        foreach (DataGridViewColumn column in trajectoryGrid.Columns) column.SortMode = DataGridViewColumnSortMode.NotSortable;
+        trajectoryGrid.CurrentCellDirtyStateChanged += (_, _) => { if (trajectoryGrid.IsCurrentCellDirty) trajectoryGrid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
+        trajectoryGrid.CellValueChanged += (_, e) =>
+        {
+            if (refreshingTrajectories || e.RowIndex < 0 || e.ColumnIndex != 0 || busy) return;
+            if (trajectoryGrid.Rows[e.RowIndex].Tag is EmbroideryTrajectory path) SetTrajectory(path.Id, Convert.ToBoolean(trajectoryGrid.Rows[e.RowIndex].Cells[0].Value));
+        };
+        trajectoryGrid.SelectionChanged += (_, _) => HighlightTrajectory();
+        editRegion.Click += (_, _) => { if (trajectoryGrid.CurrentRow?.Tag is EmbroideryTrajectory path) EditProperties(path.RegionId); };
+        trajectoryGrid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0 && e.ColumnIndex != 0 && trajectoryGrid.Rows[e.RowIndex].Tag is EmbroideryTrajectory path) EditProperties(path.RegionId); };
+        var tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 76, Padding = new Padding(0), WrapContents = true };
+        var noOutlines = new Button { Text = "Без обводок", AutoSize = true };
+        var duplicates = new Button { Text = "Убрать повторы обводки", AutoSize = true };
+        var enableAll = new Button { Text = "Включить все", AutoSize = true };
+        tools.Controls.Add(noOutlines); tools.Controls.Add(duplicates); tools.Controls.Add(enableAll);
+        noOutlines.Click += (_, _) => SetTrajectories(false, outlinesOnly: true);
+        enableAll.Click += (_, _) => SetTrajectories(true, outlinesOnly: false);
+        duplicates.Click += (_, _) =>
+        {
+            if (!EnsureEditable()) return;
+            artwork = TrajectoryPlanner.RemoveDuplicateOutlines(artwork, Options(), out var count);
+            selectable = artwork; RefreshRegionList(); QueuePreview();
+            notes.Text = $"Отключено повторных участков обводки: {count}. Заливки сохранены.";
+        };
+        regionsPage.Controls.Add(trajectoryGrid); regionsPage.Controls.Add(editRegion); regionsPage.Controls.Add(tools); regionsPage.Controls.Add(regionHelp); parameterTabs.TabPages.Add(regionsPage);
         left.Controls.Add(parameterTabs); left.Controls.Add(sourceInfo); content.Controls.Add(left, 0, 0);
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         right.Controls.Add(preview); right.Controls.Add(notes); right.Controls.Add(summary); content.Controls.Add(right, 1, 0);
@@ -223,6 +250,7 @@ internal sealed class DxfImportDialog : Form
             preview.SetDocument(plan, fit: !fitted);
             preview.Executed.AddRange(plan.Segments.Where(segment => !segment.Jump));
             fitted = true;
+            RefreshRegionList();
             var bounds = result.Artwork;
             var outside = bounds.MinX < -100 || bounds.MaxX > 100 || bounds.MinY < -100 || bounds.MaxY > 100;
             summary.Text = $"{result.StitchCount:N0} стежков · участков: {result.ContourCount} · {bounds.Width:F2} × {bounds.Height:F2} мм\nX {bounds.MinX:F2}…{bounds.MaxX:F2}   Y {bounds.MinY:F2}…{bounds.MaxY:F2}" + (outside ? " · за рамкой 200 × 200 мм" : "");
@@ -278,31 +306,87 @@ internal sealed class DxfImportDialog : Form
 
     private void RefreshRegionList()
     {
-        if (IsDisposed) return;
-        var selected = (regionList.SelectedItem as RegionChoice)?.Id;
-        regionList.BeginUpdate(); regionList.Items.Clear();
-        foreach (var region in selectable?.Regions ?? [])
+        if (IsDisposed || refreshingTrajectories) return;
+        var selected = (trajectoryGrid.CurrentRow?.Tag as EmbroideryTrajectory)?.Id;
+        refreshingTrajectories = true;
+        try
         {
-            var area = region.Rings.Select((r, i) => (i == 0 ? 1 : -1) * Math.Abs(r.Points.Zip(r.Points.Skip(1)).Sum(p => p.First.X * p.Second.Y - p.Second.X * p.First.Y)) / 2).Sum();
-            var label = $"Область {region.Id} · {area:0.#####} мм² DXF" + (region.Style.Fill == false ? " · без заливки" : "");
-            var index = regionList.Items.Add(new RegionChoice(region.Id, label));
-            if (region.Id == selected) regionList.SelectedIndex = index;
+            trajectoryGrid.Rows.Clear();
+            if (selectable?.Regions is null) return;
+            foreach (var path in TrajectoryPlanner.Build(selectable, Options()))
+            {
+                double length = path.Points.Zip(path.Points.Skip(1)).Sum(p => p.First.DistanceTo(p.Second)) * (double)percent.Value / 100;
+                var index = trajectoryGrid.Rows.Add(path.Enabled, path.RegionId == 0 ? "—" : path.RegionId, path.Name, "", path.Fill ? "—" : length.ToString("0.##"));
+                var row = trajectoryGrid.Rows[index]; row.Tag = path;
+                row.Cells[3].Style.BackColor = Color.FromArgb(unchecked((int)0xff000000) | path.Rgb);
+                row.Cells[3].Style.SelectionBackColor = row.Cells[3].Style.BackColor;
+                row.Cells[3].ToolTipText = $"#{path.Rgb:X6}";
+                row.DefaultCellStyle.ForeColor = path.Enabled ? Color.Black : Color.Gray;
+                if (path.Id == selected) trajectoryGrid.CurrentCell = row.Cells[2];
+            }
         }
-        regionList.EndUpdate();
+        finally { refreshingTrajectories = false; HighlightTrajectory(); }
+    }
+
+    private void HighlightTrajectory()
+    {
+        if (refreshingTrajectories) return;
+        if (trajectoryGrid.CurrentRow?.Tag is not EmbroideryTrajectory path || selectable is null)
+        { preview.SelectedRegion = -1; preview.SelectedPathId = null; preview.SelectedBoundary = null; preview.Invalidate(); return; }
+        var transformed = EmbroideryGenerator.Transform(selectable, Options());
+        var worldPath = TrajectoryPlanner.Build(transformed, Options()).FirstOrDefault(p => p.Id == path.Id);
+        preview.SelectedPathId = path.Id;
+        preview.SelectedRegion = path.Fill ? path.RegionId : -1;
+        preview.SelectedBoundary = worldPath?.Fill == false ? worldPath.Points : null;
+        preview.Invalidate();
+    }
+
+    private bool EnsureEditable()
+    {
+        if (busy || selectable?.Regions is null) return false;
+        if (artwork.Regions is null) { beforeRepair = artwork; artwork = selectable; undoRepair.Enabled = true; repair.Enabled = false; }
+        return true;
+    }
+
+    private void SetTrajectory(string id, bool enabled)
+    {
+        if (!EnsureEditable()) return;
+        var values = artwork.TrajectoryEnabled?.ToDictionary(p => p.Key, p => p.Value) ?? [];
+        values[id] = enabled;
+        artwork = artwork with { TrajectoryEnabled = values }; selectable = artwork;
+        QueuePreview();
+    }
+
+    private void SetTrajectories(bool enabled, bool outlinesOnly)
+    {
+        if (!EnsureEditable()) return;
+        var values = artwork.TrajectoryEnabled?.ToDictionary(p => p.Key, p => p.Value) ?? [];
+        foreach (var path in TrajectoryPlanner.Build(artwork, Options()).Where(p => !outlinesOnly || !p.Fill)) values[path.Id] = enabled;
+        artwork = artwork with { TrajectoryEnabled = values }; selectable = artwork;
+        RefreshRegionList(); QueuePreview();
     }
 
     private void ApplyRegionStyle(int id, RegionStyle style)
     {
-        if (busy || selectable?.Regions is null) return;
-        if (artwork.Regions is null) { beforeRepair = artwork; artwork = selectable; undoRepair.Enabled = true; repair.Enabled = false; }
-        artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = style } : r).ToList() };
+        if (!EnsureEditable()) return;
+        var paths = TrajectoryPlanner.Build(artwork, Options());
+        var values = artwork.TrajectoryEnabled?.ToDictionary(p => p.Key, p => p.Value) ?? [];
+        foreach (var path in paths.Where(p => p.RegionId == id)) values[path.Id] = path.Enabled;
+        bool oldFill = paths.Any(p => p.RegionId == id && p.Fill && p.Enabled);
+        bool oldOutline = paths.Any(p => p.RegionId == id && !p.Fill && p.Enabled);
+        bool newFill = style.Fill ?? Options().Mode == EmbroideryMode.Tatami;
+        bool newOutline = style.Outline ?? (Options().Mode == EmbroideryMode.Outline || Options().OutlineAfter);
+        foreach (var path in paths.Where(p => p.RegionId == id && (p.Fill ? newFill != oldFill : newOutline != oldOutline))) values.Remove(path.Id);
+        artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = style } : r).ToList(), TrajectoryEnabled = values };
         selectable = artwork; RefreshRegionList(); QueuePreview();
     }
 
     private void EditProperties(int id)
     {
-        if (busy || selectable?.Regions is null) return;
-        using var dialog = new RegionStyleDialog(selectable.Regions.First(r => r.Id == id), Options());
+        if (busy || id <= 0 || selectable?.Regions is null) return;
+        var region = selectable.Regions.First(r => r.Id == id);
+        var paths = TrajectoryPlanner.Build(selectable, Options()).Where(p => p.RegionId == id).ToList();
+        using var dialog = new RegionStyleDialog(region with { Style = region.Style with { Fill = paths.Any(p => p.Fill && p.Enabled), Outline = paths.Any(p => !p.Fill && p.Enabled) } }, Options());
         if (dialog.ShowDialog(this) == DialogResult.OK) ApplyRegionStyle(id, dialog.Result);
     }
 
@@ -310,6 +394,8 @@ internal sealed class DxfImportDialog : Form
     {
         if (busy || selectable?.Regions is null) return;
         var region = selectable.Regions.First(r => r.Id == id);
+        var row = trajectoryGrid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => r.Tag is EmbroideryTrajectory p && p.RegionId == id && p.Fill);
+        if (row is not null) trajectoryGrid.CurrentCell = row.Cells[2];
         var menu = regionMenu;
         foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         menu.Items.Clear();
@@ -336,7 +422,13 @@ internal sealed class DxfImportDialog : Form
         }
         menu.Items.Add(patterns); menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Без заливки", null, (_, _) => Apply(region.Style with { Fill = false }));
-        menu.Items.Add("Сбросить к общим параметрам", null, (_, _) => Apply(new()));
+        menu.Items.Add("Сбросить к общим параметрам", null, (_, _) =>
+        {
+            if (!EnsureEditable()) return;
+            var values = artwork.TrajectoryEnabled?.Where(p => !p.Key.StartsWith($"R{id}:")).ToDictionary(p => p.Key, p => p.Value);
+            artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = new() } : r).ToList(), TrajectoryEnabled = values };
+            selectable = artwork; RefreshRegionList(); QueuePreview();
+        });
         menu.Show(preview, location);
     }
 

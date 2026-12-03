@@ -24,6 +24,10 @@ internal sealed class StitchCanvas : Control
     public VectorArtwork? RegionArtwork { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int SelectedRegion { get; set; } = -1;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string? SelectedPathId { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<PointMm>? SelectedBoundary { get; set; }
     public event Action<int, Point>? RegionRightClicked;
     private Color ThreadColor(int thread) => Document.ThreadColors.TryGetValue(thread, out var rgb) ? Color.FromArgb(unchecked((int)0xff000000) | rgb) : Threads[thread % Threads.Length];
     public event Action<string>? PointerChanged;
@@ -142,11 +146,23 @@ internal sealed class StitchCanvas : Control
         }
         foreach (var s in Executed)
         {
-            using var pen = new Pen(s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : ThreadColor(s.Thread), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var pen = new Pen(SelectedPathId is not null && s.PathId == SelectedPathId ? Color.DodgerBlue : s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : ThreadColor(s.Thread), SelectedPathId is not null && s.PathId == SelectedPathId ? 3.2f : 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
             var p = ScreenPoint(s.To);
             using var brush = new SolidBrush(pen.Color);
             g.FillEllipse(brush, p.X - 2.1f, p.Y - 2.1f, 4.2f, 4.2f);
+        }
+        if (SelectedBoundary is { Count: > 1 })
+        {
+            using var selected = new Pen(Color.DodgerBlue, 3.5f);
+            g.DrawLines(selected, SelectedBoundary.Select(ScreenPoint).ToArray());
+            foreach (var endpoint in new[] { SelectedBoundary[0], SelectedBoundary[^1] })
+            { var q = ScreenPoint(endpoint); g.FillRectangle(Brushes.DodgerBlue, q.X - 4, q.Y - 4, 8, 8); }
+        }
+        else if (SelectedRegion >= 0 && RegionArtwork?.Regions?.FirstOrDefault(r => r.Id == SelectedRegion) is { } selectedRegion)
+        {
+            using var selected = new Pen(Color.DodgerBlue, 2.5f);
+            foreach (var ring in selectedRegion.Rings) g.DrawLines(selected, ring.Points.Select(ScreenPoint).ToArray());
         }
         using (var cutPen = new Pen(Color.FromArgb(211, 104, 77), 1.8f))
             foreach (var cut in Cuts) { var p = ScreenPoint(cut); g.DrawLine(cutPen, p.X - 5, p.Y - 5, p.X + 5, p.Y + 5); g.DrawLine(cutPen, p.X - 5, p.Y + 5, p.X + 5, p.Y - 5); }

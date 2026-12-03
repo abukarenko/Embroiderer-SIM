@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using EmbroidererSim.Core;
 
 internal static class Program
@@ -27,7 +27,26 @@ internal static class Program
         {
             try
             {
-                await (Task)type.GetMethod("ShowRegionsPreview",flags)!.Invoke(form,[false])!;
+                await (Task)type.GetMethod("ShowRegionsPreview",flags)!.Invoke(form,[true])!;
+                await Task.Delay(600);
+                var grid = (DataGridView)type.GetField("trajectoryGrid",flags)!.GetValue(form)!;
+                var row = grid.Rows.Cast<DataGridViewRow>().First(r => r.Tag is EmbroideryTrajectory p && !p.Fill && p.Points.Count > 2);
+                var pathId = ((EmbroideryTrajectory)row.Tag!).Id;
+                grid.CurrentCell = row.Cells[2];
+                row.Cells[0].Value = false;
+                await Task.Delay(1200);
+                var edited = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(form)!;
+                if (edited.TrajectoryEnabled?[pathId] != false) throw new Exception("Checkbox did not exclude path");
+                var canvas = type.GetField("preview",flags)!.GetValue(form)!;
+                if (canvas.GetType().GetProperty("SelectedPathId")!.GetValue(canvas) as string != pathId)
+                    throw new Exception("Path selection lost during preview refresh");
+                if (canvas.GetType().GetProperty("SelectedBoundary")!.GetValue(canvas) is null)
+                    throw new Exception("Disabled boundary not highlighted");
+                IEnumerable<Control> Descendants(Control c) => c.Controls.Cast<Control>().SelectMany(x => new[] { x }.Concat(Descendants(x)));
+                var tabs = Descendants(form).OfType<TabControl>().First(t => t.TabPages.Cast<TabPage>().Any(p => p.Text == "Траектории"));
+                tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().First(p => p.Text == "Траектории");
+                using (var bitmap = new Bitmap(form.Width,form.Height)) { form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height)); bitmap.Save(Path.Combine(root,"artifacts","trajectories-042.png")); }
+                Console.WriteLine("Trajectory checkbox and disabled path highlight passed");
                 var edit = type.GetMethod("EditRegion",flags)!;
                 var menu = (ContextMenuStrip)type.GetField("regionMenu",flags)!.GetValue(form)!;
                 closeDialog.Start();
@@ -41,6 +60,8 @@ internal static class Program
                     if (menu.IsDisposed) throw new Exception("Properties dialog disposed its originating menu");
                     menu.Close();
                 }
+                var afterStyle = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(form)!;
+                if (afterStyle.TrajectoryEnabled?[pathId] != false) throw new Exception("Applying region properties restored excluded boundary");
                 if (dialogs!=3) throw new Exception($"Expected 3 property dialogs, got {dialogs}");
                 Console.WriteLine("Region context menu: close/reopen and apply properties 3 times passed");
             }

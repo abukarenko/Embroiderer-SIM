@@ -1,4 +1,4 @@
-param([string]$Python = '', [string]$Version = '0.4.1')
+﻿param([string]$Python = '', [string]$Version = '0.4.2')
 $ErrorActionPreference = 'Stop'
 $simRoot = Split-Path $PSScriptRoot -Parent
 if (!$Python) { $Python = Join-Path $simRoot '.venv/Scripts/python.exe' }
@@ -22,7 +22,7 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime -Force
 @('python311.zip','.','Lib/site-packages','../engine') | Set-Content -LiteralPath (Join-Path $runtime 'python311._pth') -Encoding ASCII
 & $Python -m pip install --disable-pip-version-check --only-binary=:all: --upgrade --target (Join-Path $runtime 'Lib/site-packages') -r (Join-Path $simRoot 'engine/requirements.txt')
 if ($LASTEXITCODE) { throw 'Python dependency packaging failed' }
-& (Join-Path $runtime 'python.exe') -c 'import unicorn, elftools, ezdxf; print("Embedded runtime OK")'
+& (Join-Path $runtime 'python.exe') -c 'import unicorn, elftools, ezdxf'
 if ($LASTEXITCODE) { throw 'Embedded Python validation failed' }
 # Keep the release independent of machine-specific interpreter paths and test data.
 Get-ChildItem -LiteralPath $package -Directory -Recurse -Filter '__pycache__' | ForEach-Object { if (!$_.FullName.StartsWith([IO.Path]::GetFullPath($package) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Path outside package' }; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
