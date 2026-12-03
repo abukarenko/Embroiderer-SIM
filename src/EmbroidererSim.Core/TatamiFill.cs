@@ -286,7 +286,7 @@ public static class TatamiFill
         code.AppendLine("M30");
         if (shortStitches > 0) warnings.Add($"{shortStitches} стежков короче желаемого минимума: границы и соединения. Максимальная длина соблюдена.");
         if (local.Any(c => !c.Closed)) warnings.Add("Открытые контуры вышиваются отдельно после заливки.");
-        warnings.Add("Вложенные контуры считаются отверстиями независимо от слоя DXF (правило чётности).");
+        warnings.Add("Заливка не пересекает внутренние кольца области.");
         return new(code.ToString(), artwork with { Warnings = warnings }, stitches, sections);
     }
 

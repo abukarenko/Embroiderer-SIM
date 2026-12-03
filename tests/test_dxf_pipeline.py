@@ -75,29 +75,30 @@ class PipelineTests(unittest.TestCase):
             output=Path(temporary)/'colors.ngc'
             subprocess.run(['dotnet','run','--project',str(ROOT/'tests/EmbroidererSim.Tests'),'-c','Release','--',
                             '--test-regions',str(ROOT),str(output)],check=True,capture_output=True,text=True,encoding='utf8',timeout=60)
-            code=(Path(temporary)/'regions-mini.ngc').read_text(encoding='utf8')
-            expected=sum(line.startswith('G1X') for line in code.splitlines())
-            changes=sum(line=='M6' for line in code.splitlines())
-            self.assertEqual(changes,2)  # Two fill spools, then one shared outline spool.
-            for variant in ('manual','auto'):
-                with self.subTest(variant=variant):
-                    m=FirmwareMachine(ROOT,variant)
-                    try:
-                        m.drain_events();m.load(code);m.start();events=[];thread_holds=0
-                        for _ in range(15000):
-                            m.advance(5);events.extend(m.drain_events())
-                            state=m.snapshot()
-                            if state['state']==16:
-                                if not state['tail']:thread_holds+=1
-                                m.realtime('~')
-                            if m.finished or m.failed:break
-                        self.assertTrue(m.finished,state);self.assertFalse(m.failed)
-                        self.assertEqual(m.stitches,expected)
-                        self.assertEqual(thread_holds,changes)
-                        self.assertEqual(state['thread'],changes)
-                        self.assertEqual(set(e['color'] for e in events if e['type']=='stitch'),set(range(changes+1)))
-                        self.assertFalse(state['motor']);self.assertEqual(state['pwm'],500)
-                    finally:m.close()
+            for program in ('regions-mini.ngc','nested-mini.ngc'):
+                code=(Path(temporary)/program).read_text(encoding='utf8')
+                expected=sum(line.startswith('G1X') for line in code.splitlines())
+                changes=sum(line=='M6' for line in code.splitlines())
+                self.assertEqual(changes,2)  # Two fill spools, then one shared outline spool.
+                for variant in ('manual','auto'):
+                    with self.subTest(variant=variant, program=program):
+                        m=FirmwareMachine(ROOT,variant)
+                        try:
+                            m.drain_events();m.load(code);m.start();events=[];thread_holds=0
+                            for _ in range(15000):
+                                m.advance(5);events.extend(m.drain_events())
+                                state=m.snapshot()
+                                if state['state']==16:
+                                    if not state['tail']:thread_holds+=1
+                                    m.realtime('~')
+                                if m.finished or m.failed:break
+                            self.assertTrue(m.finished,state);self.assertFalse(m.failed)
+                            self.assertEqual(m.stitches,expected)
+                            self.assertEqual(thread_holds,changes)
+                            self.assertEqual(state['thread'],changes)
+                            self.assertEqual(set(e['color'] for e in events if e['type']=='stitch'),set(range(changes+1)))
+                            self.assertFalse(state['motor']);self.assertEqual(state['pwm'],500)
+                        finally:m.close()
 
 
 if __name__ == "__main__": unittest.main()

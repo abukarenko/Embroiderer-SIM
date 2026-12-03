@@ -31,8 +31,10 @@ public static class ThreadPalette
                 OutlineRgb = threads.FirstOrDefault(t => t.Number == outline)?.Rgb ?? r.Style.OutlineRgb } };
         }).ToList();
         var contours = artwork.Contours.Select(c => c.Closed ? c : c with { OutlineThread = Assign(c.OutlineThread, c.OutlineRgb ?? RegionEmbroidery.DefaultOutline) }).ToList();
-        return artwork with { Regions = regions, Threads = threads, Contours = contours };
+        return artwork with { Regions = regions, Threads = threads, Contours = contours, TrajectoryThreads = artwork.TrajectoryThreads?.Where(p => threads.Any(t => t.Number == p.Value)).ToDictionary(p => p.Key,p => p.Value) };
     }
+
+    public static int? Nearest(IReadOnlyList<EmbroideryThread> threads, int rgb) => threads.OrderBy(t => Distance(t.Rgb,rgb)).ThenBy(t => t.Number).FirstOrDefault()?.Number;
 
     private static int Distance(int a, int b) =>
         (int)(Math.Pow((a >> 16 & 255)-(b >> 16 & 255),2) + Math.Pow((a >> 8 & 255)-(b >> 8 & 255),2) + Math.Pow((a & 255)-(b & 255),2));

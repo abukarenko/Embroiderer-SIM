@@ -50,7 +50,7 @@ def main():
             temporary.replace(memory_file)
             saved_memory = current
     speed = 1.0
-    emit({"type": "ready", "version": "0.4.4", "firmware": "0.4.0", "sha256": machine.firmware_hash})
+    emit({"type": "ready", "version": "0.4.5", "firmware": "0.4.0", "sha256": machine.firmware_hash})
     last, next_state = time.perf_counter(), 0.0
     credit = 0.0
     rate_wall, rate_sim, actual_rate = last, machine.now, 0.0

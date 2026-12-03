@@ -7,7 +7,7 @@ namespace EmbroidererSim.Core;
 
 public sealed record RegionStyle(int? FillRgb = null, int? OutlineRgb = null, TatamiPattern? Pattern = null,
     double? Angle = null, double? Spacing = null, bool? Fill = null, bool? Outline = null, int? FillThread = null, int? OutlineThread = null);
-public sealed record EmbroideryRegion(int Id, IReadOnlyList<VectorContour> Rings, RegionStyle Style);
+public sealed record EmbroideryRegion(int Id, IReadOnlyList<VectorContour> Rings, RegionStyle Style, bool IsHole = false);
 
 /// <summary>Node and dissolve linework, then extract bounded planar faces without overlapping interiors.</summary>
 public static class RegionTopology
@@ -26,7 +26,7 @@ public static class RegionTopology
     public static bool Contains(EmbroideryRegion region, PointMm point) =>
         region.Rings.Count(r => Contains(r.Points, point)) % 2 == 1;
 
-    public static VectorArtwork Repair(VectorArtwork source)
+    public static VectorArtwork Repair(VectorArtwork source, bool includeHoles = false)
     {
         if (source.Contours.Sum(c => c.Points.Count) > 30000)
             throw new ArgumentException("Для исправления допускается до 30 000 вершин. Упростите DXF.");
@@ -56,13 +56,14 @@ public static class RegionTopology
             var depth = rings.Select(r => r.Polygon is null ? 0 : rings.Count(other =>
                 other.Polygon is not null && !ReferenceEquals(other.Polygon, r.Polygon) &&
                 other.Polygon.Covers(r.Polygon) && !other.Polygon.Boundary.Intersects(r.Polygon.Boundary))).ToArray();
-            var faces = polygonizer.GetPolygons().Cast<Polygon>().Where(p => p.Area > 1e-9 && p.IsValid).Where(p =>
+            bool Filled(Polygon p)
             {
                 if (rings.Count == 0) return true; // Closed faces assembled from open DXF lines.
                 var q = p.InteriorPoint.Coordinate; var point = new PointMm(q.X, q.Y);
                 var covering = Enumerable.Range(0, rings.Count).Where(i => Contains(rings[i].Ring.Points, point)).ToArray();
                 return covering.Length > 0 && covering.Max(i => depth[i]) % 2 == 0;
-            }).OrderBy(p => p.EnvelopeInternal.MinX).ThenBy(p => p.EnvelopeInternal.MinY).ThenBy(p => p.Area).ToList();
+            }
+            var faces = polygonizer.GetPolygons().Cast<Polygon>().Where(p => p.Area > 1e-9 && p.IsValid).Where(p => includeHoles || Filled(p)).OrderBy(p => p.EnvelopeInternal.MinX).ThenBy(p => p.EnvelopeInternal.MinY).ThenBy(p => p.Area).ToList();
             if (polygonizer.GetInvalidRingLines().Count > 0) throw new ArgumentException("Остались некорректные кольца. Исправление не применено; проверьте DXF.");
             if (faces.Count == 0) throw new ArgumentException("Не удалось получить замкнутые области. Проверьте разрывы в DXF.");
             if (faces.Count > 2000) throw new ArgumentException("После исправления больше 2000 областей. Упростите DXF.");
@@ -74,7 +75,7 @@ public static class RegionTopology
                     ?? rings.Select(r => r.Ring).FirstOrDefault(r => Contains(r.Points, new(q.X, q.Y)));
                 return new EmbroideryRegion(i + 1,
                     new[] { Convert(p.ExteriorRing, true) }.Concat(p.InteriorRings.Select(r => Convert(r, true))).ToList(),
-                    new(FillRgb: sourceRing?.FillRgb, OutlineRgb: sourceRing?.OutlineRgb));
+                    new(FillRgb: sourceRing?.FillRgb, OutlineRgb: sourceRing?.OutlineRgb, Fill: Filled(p) ? null : false), IsHole: !Filled(p));
             }).ToList();
             var leftovers = polygonizer.GetDangles().Concat(polygonizer.GetCutEdges()).Select(l => Convert(l, false)).ToList();
             var warnings = source.Warnings.Append($"Исправлено: {regions.Count} независимых областей. Общие рёбра разделены; DXF на диске не изменён.").ToList();

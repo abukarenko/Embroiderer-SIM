@@ -177,6 +177,41 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     Check(missingStockRejected,"No G-code with empty stock");
     var replenished = ThreadPalette.Ensure(emptyStock with { Threads = [new(1,0xff0000)] });
     Check(replenished.Regions!.All(r => r.Style.FillThread == 1 && r.Style.OutlineThread == 1), "Adding first spool repairs unassigned regions");
+    var starSource = await DxfReader.Read(root,Path.Combine(root,"examples","dxf-star.dxf"));
+    var star = RegionTopology.Repair(starSource,includeHoles:true);
+    Check(star.Regions!.Count == 2 && star.Regions.Count(r => r.IsHole) == 1,"Star hole becomes separately selectable without losing outer hole geometry");
+    star = star with { Threads = [new(1,0xffcc00),new(2,0x7030a0),new(3,0x128988)], Regions = star.Regions.Select(r => r with { Style = r.IsHole
+        ? new(FillThread:1,OutlineThread:2,Fill:true,Outline:true)
+        : new(FillThread:3,OutlineThread:1,Fill:true,Outline:true) }).ToList() };
+    star = ThreadPalette.Ensure(star);
+    var starPaths = TrajectoryPlanner.Build(star,pathOptions);
+    Check(starPaths.Count(p => p.Enabled && p.Fill) == 2 && starPaths.Count(p => p.Enabled && !p.Fill) == 2,"Two independent fills and two outlines; no duplicate circular pass");
+    var inner = star.Regions!.First(r => r.IsHole);
+    var outer = star.Regions!.First(r => !r.IsHole);
+    Check(!RegionTopology.Contains(outer,new(0,0)) && RegionTopology.Contains(inner,new(0,0)),"Circle hit test selects its own area; star retains a hole");
+    var starCode = EmbroideryGenerator.Generate(star,pathOptions);
+    var starPlan = DesignDocument.Parse(starCode.Gcode);
+    Check(starPlan.ThreadNumbers.OrderBy(p => p.Key).Select(p => p.Value).SequenceEqual(new[] {3,1,2}),"Requested star/circle scheme uses three spools with two changes");
+    var circleWorld = starCode.Artwork.Regions!.First(r => r.IsHole);
+    var circleInterior = new NetTopologySuite.Geometries.GeometryFactory().CreatePolygon(circleWorld.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()).Buffer(-.002);
+    foreach (var segment in starPlan.Segments.Where(p => !p.Jump))
+    {
+        if (segment.PathId == $"R{outer.Id}:F") Check(!circleInterior.Covers(circleInterior.Factory.CreatePoint(new NetTopologySuite.Geometries.Coordinate((segment.From.X+segment.To.X)/2,(segment.From.Y+segment.To.Y)/2))),"Star fill does not over-stitch circle interior");
+        if (segment.PathId == $"R{inner.Id}:F") Check(starPlan.ThreadNumbers[segment.Thread] == 1,"Circle fill assigned spool 1");
+    }
+    var outerPath = starPaths.First(p => p.RegionId == outer.Id && !p.Fill && p.Enabled);
+    var custom = star with { TrajectoryThreads = new Dictionary<string,int> { [outerPath.Id] = 2 } };
+    Check(TrajectoryPlanner.Build(custom,pathOptions).First(p => p.Id == outerPath.Id).ThreadNumber == 2,"Per-outline spool override honored");
+    var movedCustom = EmbroideryGenerator.Transform(custom,pathOptions with { Scale=1.5,Rotation=30,X=5 });
+    Check(TrajectoryPlanner.Build(movedCustom,pathOptions).First(p => p.Id == outerPath.Id).ThreadNumber == 2,"Per-outline assignment survives transforms");
+    var triple = RegionTopology.Repair(new([Box(0,0,20,20),Box(3,3,17,17),Box(6,6,14,14)],[],"mm"),includeHoles:true);
+    Check(triple.Regions!.Count == 3 && TrajectoryPlanner.Build(triple,pathOptions).Count(p => !p.Fill && p.Enabled) == 3,"Nested islands keep one pass per closed boundary");
+    if (args.Length > 2)
+    {
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[2])!,"star-three-threads.ngc"),starCode.Gcode);
+        var nestedMini = EmbroideryGenerator.Generate(star,pathOptions with { Scale=.1, StitchLength=1, MinimumStitch=.1, RowSpacing=.3 });
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(args[2])!,"nested-mini.ngc"),nestedMini.Gcode);
+    }
     var fillPolygons = regionGenerated.Artwork.Regions!.ToDictionary(r => r.Id, r => polyFactory.CreatePolygon(
         polyFactory.CreateLinearRing(r.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()),
         r.Rings.Skip(1).Select(h => polyFactory.CreateLinearRing(h.Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray())).ToArray()).Buffer(.002));

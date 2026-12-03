@@ -31,6 +31,7 @@ internal sealed class DxfImportDialog : Form
     private readonly ComboBox anchor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     private readonly ComboBox regionFillThread = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(EmbroideryThread.Number), Width = 140 };
     private readonly ComboBox regionOutlineThread = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(EmbroideryThread.Number), Width = 140 };
+    private readonly Label regionOutlineLabel = new() { Text = "Нить контура", AutoSize = true };
     private readonly Label selectedRegionLabel = new() { Text = "Выберите область на рисунке", AutoSize = true };
     private readonly TabPage regionsPage = new("Траектории") { BackColor = Color.White, Padding = new Padding(6) };
     private bool refreshingAssignment;
@@ -123,7 +124,7 @@ internal sealed class DxfImportDialog : Form
         pattern.SelectedIndexChanged += (_,_) => DescribePattern(); seed.ValueChanged += (_,_) => DescribePattern(); DescribePattern();
         fillPage.Controls.Add(fillTable); parameterTabs.TabPages.Add(basicPage); parameterTabs.TabPages.Add(fillPage);
         var editRegion = new Button { Text = "Цвет и параметры области…", Dock = DockStyle.Bottom, Height = 34 };
-        var regionHelp = new Label { Text = "Кликните область на рисунке или строку таблицы. Галка включает траекторию; нити выбранной области задаются ниже.", Dock = DockStyle.Top, Height = 64 };
+        var regionHelp = new Label { Text = "Клик по области — выбор в таблице. Галка включает заливку или обводку. Участку обводки можно задать свою нить.", Dock = DockStyle.Top, Height = 64 };
         trajectoryGrid.Font = new Font("Segoe UI", 9);
         trajectoryGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "enabled", HeaderText = "✓", FillWeight = 30 });
         trajectoryGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "region", HeaderText = "№", FillWeight = 30, ReadOnly = true });
@@ -158,9 +159,9 @@ internal sealed class DxfImportDialog : Form
         assignment.ColumnStyles.Add(new(SizeType.Percent,50)); assignment.ColumnStyles.Add(new(SizeType.Percent,50));
         assignment.Controls.Add(selectedRegionLabel,0,0); assignment.SetColumnSpan(selectedRegionLabel,2);
         assignment.Controls.Add(new Label { Text = "Нить заливки", AutoSize = true },0,1); assignment.Controls.Add(regionFillThread,1,1);
-        assignment.Controls.Add(new Label { Text = "Нить контура", AutoSize = true },0,2); assignment.Controls.Add(regionOutlineThread,1,2);
-        regionFillThread.SelectionChangeCommitted += (_,_) => AssignSelectedThreads();
-        regionOutlineThread.SelectionChangeCommitted += (_,_) => AssignSelectedThreads();
+        assignment.Controls.Add(regionOutlineLabel,0,2); assignment.Controls.Add(regionOutlineThread,1,2);
+        regionFillThread.SelectionChangeCommitted += (_,_) => AssignSelectedThreads(false);
+        regionOutlineThread.SelectionChangeCommitted += (_,_) => AssignSelectedThreads(true);
         regionsPage.Controls.Add(trajectoryGrid); regionsPage.Controls.Add(assignment); regionsPage.Controls.Add(editRegion); regionsPage.Controls.Add(tools); regionsPage.Controls.Add(regionHelp); parameterTabs.TabPages.Add(regionsPage);
         var threadsPage = new TabPage("Нити") { BackColor = Color.White, Padding = new Padding(6) };
         threadGrid.Columns.Add("number", "Нить №"); threadGrid.Columns.Add("color", "Цвет"); threadGrid.Columns.Add("usage", "Областей");
@@ -318,7 +319,7 @@ internal sealed class DxfImportDialog : Form
     private async Task PrepareSelection()
     {
         var input = artwork;
-        try { var result = input.Regions is null ? await Task.Run(() => RegionTopology.Repair(input)) : input; if (!IsDisposed && ReferenceEquals(artwork, input))
+        try { var result = input.Regions is null ? await Task.Run(() => RegionTopology.Repair(input, includeHoles:true)) : input; if (!IsDisposed && ReferenceEquals(artwork, input))
             {
                 beforeRepair ??= input; artwork = selectable = ThreadPalette.Ensure(result);
                 undoRepair.Enabled = true; repair.Enabled = false;
@@ -343,7 +344,7 @@ internal sealed class DxfImportDialog : Form
         try
         {
             var input = artwork;
-            var result = await Task.Run(() => RegionTopology.Repair(input));
+            var result = await Task.Run(() => RegionTopology.Repair(input, includeHoles:true));
             if (IsDisposed) return;
             beforeRepair = input; artwork = selectable = ThreadPalette.Ensure(result); undoRepair.Enabled = true; RefreshRegionList();
             notes.Text = string.Join("\r\n", result.Warnings);
@@ -355,7 +356,12 @@ internal sealed class DxfImportDialog : Form
 
     private void ApplyCatalog(IReadOnlyList<EmbroideryThread> threads)
     {
-        artwork = ThreadPalette.Ensure(artwork with { Threads = threads });
+        var overrides = artwork.TrajectoryThreads?.Select(p =>
+        {
+            int? number = threads.Any(t => t.Number == p.Value) ? p.Value : ThreadPalette.Nearest(threads,ThreadPalette.Color(artwork,p.Value));
+            return (p.Key,Number:number);
+        }).Where(p => p.Number is not null).ToDictionary(p => p.Key,p => p.Number!.Value);
+        artwork = ThreadPalette.Ensure(artwork with { Threads = threads, TrajectoryThreads = overrides });
         if (selectable is not null) selectable = artwork.Regions is not null ? artwork : ThreadPalette.Ensure(selectable with { Threads = threads });
         try { ThreadCatalog.Save(catalogPath,threads); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notes.Text = "Не удалось сохранить набор нитей: " + ex.Message; }
@@ -387,11 +393,12 @@ internal sealed class DxfImportDialog : Form
             foreach (var t in (selectable ?? artwork).Threads ?? []) { regionFillThread.Items.Add(t); regionOutlineThread.Items.Add(t); }
             var path = trajectoryGrid.CurrentRow?.Tag as EmbroideryTrajectory;
             var region = selectable?.Regions?.FirstOrDefault(r => r.Id == path?.RegionId);
-            selectedRegionLabel.Text = region is not null ? $"Область № {region.Id}" : path is not null ? path.Name : "Выберите область на рисунке";
+            selectedRegionLabel.Text = region is not null ? region.IsHole ? $"Вложенная область № {region.Id}" : $"Область № {region.Id}" : path is not null ? path.Name : "Выберите область на рисунке";
+            regionOutlineLabel.Text = path?.Fill == false ? "Нить участка" : "Нить контура";
             regionFillThread.Enabled = region is not null && regionFillThread.Items.Count > 0;
             regionOutlineThread.Enabled = path is not null && regionOutlineThread.Items.Count > 0;
             regionFillThread.SelectedItem = regionFillThread.Items.Cast<EmbroideryThread>().FirstOrDefault(t => t.Number == region?.Style.FillThread);
-            regionOutlineThread.SelectedItem = regionOutlineThread.Items.Cast<EmbroideryThread>().FirstOrDefault(t => t.Number == (region?.Style.OutlineThread ?? path?.ThreadNumber));
+            regionOutlineThread.SelectedItem = regionOutlineThread.Items.Cast<EmbroideryThread>().FirstOrDefault(t => t.Number == (path?.Fill == false ? path.ThreadNumber : region?.Style.OutlineThread));
             foreach (var picker in new[] { regionFillThread,regionOutlineThread })
             {
                 var color = picker.SelectedItem is EmbroideryThread t ? Color.FromArgb(unchecked((int)0xff000000) | t.Rgb) : Color.White;
@@ -401,14 +408,22 @@ internal sealed class DxfImportDialog : Form
         finally { refreshingAssignment = false; }
     }
 
-    private void AssignSelectedThreads()
+    private void AssignSelectedThreads(bool outlineOnly)
     {
         if (refreshingAssignment || !EnsureEditable() || trajectoryGrid.CurrentRow?.Tag is not EmbroideryTrajectory path) return;
         if (path.RegionId > 0)
         {
             var region = artwork.Regions!.First(r => r.Id == path.RegionId);
-            ApplyRegionStyle(region.Id,region.Style with { FillThread = (regionFillThread.SelectedItem as EmbroideryThread)?.Number,
-                OutlineThread = (regionOutlineThread.SelectedItem as EmbroideryThread)?.Number });
+            if (outlineOnly && !path.Fill && regionOutlineThread.SelectedItem is EmbroideryThread selected)
+            {
+                var overrides = artwork.TrajectoryThreads?.ToDictionary(p => p.Key,p => p.Value) ?? [];
+                overrides[path.Id] = selected.Number;
+                artwork = artwork with { TrajectoryThreads = overrides }; selectable = artwork;
+                RefreshRegionList(); QueuePreview();
+            }
+            else ApplyRegionStyle(region.Id,outlineOnly
+                ? region.Style with { OutlineThread = (regionOutlineThread.SelectedItem as EmbroideryThread)?.Number }
+                : region.Style with { FillThread = (regionFillThread.SelectedItem as EmbroideryThread)?.Number });
         }
         else if (regionOutlineThread.SelectedItem is EmbroideryThread t)
         {
@@ -425,7 +440,7 @@ internal sealed class DxfImportDialog : Form
         threadGrid.Rows.Clear();
         foreach (var t in (selectable ?? artwork).Threads ?? [])
         {
-            int uses = (selectable ?? artwork).Regions?.Count(r => r.Style.FillThread == t.Number || r.Style.OutlineThread == t.Number) ?? 0;
+            int uses = (selectable ?? artwork).Regions?.Count(r => r.Style.FillThread == t.Number || r.Style.OutlineThread == t.Number || (selectable ?? artwork).TrajectoryThreads?.Any(p => p.Key.StartsWith($"R{r.Id}:") && p.Value == t.Number) == true) ?? 0;
             var row = threadGrid.Rows[threadGrid.Rows.Add(t.Number,$"#{t.Rgb:X6}",uses)]; row.Tag = t;
             var color = Color.FromArgb(unchecked((int)0xff000000) | t.Rgb);
             row.Cells[1].Style.BackColor = row.Cells[1].Style.SelectionBackColor = color;
@@ -470,7 +485,7 @@ internal sealed class DxfImportDialog : Form
             {
                 double length = path.Points.Zip(path.Points.Skip(1)).Sum(p => p.First.DistanceTo(p.Second)) * (double)percent.Value / 100;
                 var index = trajectoryGrid.Rows.Add(path.Enabled, path.RegionId == 0 ? "—" : path.RegionId, path.Name, path.ThreadNumber == 0 ? "—" : path.ThreadNumber, path.Fill ? "—" : length.ToString("0.##"));
-                var row = trajectoryGrid.Rows[index]; row.Tag = path;
+                var row = trajectoryGrid.Rows[index]; row.Tag = path; row.Cells[2].ToolTipText = path.Name;
                 row.Cells[3].Style.BackColor = Color.FromArgb(unchecked((int)0xff000000) | path.Rgb);
                 row.Cells[3].Style.SelectionBackColor = row.Cells[3].Style.BackColor;
                 row.Cells[3].Style.ForeColor = row.Cells[3].Style.SelectionForeColor = row.Cells[3].Style.BackColor.GetBrightness() < .5 ? Color.White : Color.Black;
@@ -523,7 +538,7 @@ internal sealed class DxfImportDialog : Form
         RefreshRegionList(); QueuePreview();
     }
 
-    private void ApplyRegionStyle(int id, RegionStyle style)
+    private void ApplyRegionStyle(int id, RegionStyle style, bool applyEnableFlags = false)
     {
         if (!EnsureEditable()) return;
         var paths = TrajectoryPlanner.Build(artwork, Options());
@@ -533,8 +548,12 @@ internal sealed class DxfImportDialog : Form
         bool oldOutline = paths.Any(p => p.RegionId == id && !p.Fill && p.Enabled);
         bool newFill = style.Fill ?? Options().Mode == EmbroideryMode.Tatami;
         bool newOutline = style.Outline ?? (Options().Mode == EmbroideryMode.Outline || Options().OutlineAfter);
-        foreach (var path in paths.Where(p => p.RegionId == id && (p.Fill ? newFill != oldFill : newOutline != oldOutline))) values.Remove(path.Id);
-        artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = style } : r).ToList(), TrajectoryEnabled = values };
+        foreach (var path in paths.Where(p => applyEnableFlags && p.RegionId == id && (p.Fill ? newFill != oldFill : newOutline != oldOutline))) values.Remove(path.Id);
+        var previousStyle = artwork.Regions!.First(r => r.Id == id).Style;
+        var overrides = artwork.TrajectoryThreads;
+        if (previousStyle.OutlineThread != style.OutlineThread)
+            overrides = overrides?.Where(p => !p.Key.StartsWith($"R{id}:")).ToDictionary(p => p.Key,p => p.Value);
+        artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = style } : r).ToList(), TrajectoryEnabled = values, TrajectoryThreads = overrides };
         artwork = selectable = ThreadPalette.Ensure(artwork); RefreshRegionList(); QueuePreview();
     }
 
@@ -544,7 +563,7 @@ internal sealed class DxfImportDialog : Form
         var region = selectable.Regions.First(r => r.Id == id);
         var paths = TrajectoryPlanner.Build(selectable, Options()).Where(p => p.RegionId == id).ToList();
         using var dialog = new RegionStyleDialog(region with { Style = region.Style with { Fill = paths.Any(p => p.Fill && p.Enabled), Outline = paths.Any(p => !p.Fill && p.Enabled) } }, Options(), selectable.Threads);
-        if (dialog.ShowDialog(this) == DialogResult.OK) ApplyRegionStyle(id, dialog.Result);
+        if (dialog.ShowDialog(this) == DialogResult.OK) ApplyRegionStyle(id, dialog.Result,applyEnableFlags:true);
     }
 
     private void EditRegion(int id, Point location)
@@ -558,7 +577,7 @@ internal sealed class DxfImportDialog : Form
         foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         menu.Items.Clear();
         menu.Items.Add($"Область {id}").Enabled = false;
-        void Apply(RegionStyle style) => ApplyRegionStyle(id, style);
+        void Apply(RegionStyle style) => ApplyRegionStyle(id, style,applyEnableFlags:true);
         menu.Items.Add("Цвет и параметры…", null, (_, _) => EditProperties(id));
         void ThreadItem(string text, bool fill)
         {
@@ -585,7 +604,8 @@ internal sealed class DxfImportDialog : Form
         {
             if (!EnsureEditable()) return;
             var values = artwork.TrajectoryEnabled?.Where(p => !p.Key.StartsWith($"R{id}:")).ToDictionary(p => p.Key, p => p.Value);
-            artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = new() } : r).ToList(), TrajectoryEnabled = values };
+            artwork = artwork with { Regions = artwork.Regions!.Select(r => r.Id == id ? r with { Style = new() } : r).ToList(), TrajectoryEnabled = values,
+                TrajectoryThreads = artwork.TrajectoryThreads?.Where(p => !p.Key.StartsWith($"R{id}:")).ToDictionary(p => p.Key,p => p.Value) };
             artwork = selectable = ThreadPalette.Ensure(artwork); RefreshRegionList(); QueuePreview();
         });
         menu.Show(preview, location);

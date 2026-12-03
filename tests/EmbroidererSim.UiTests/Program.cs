@@ -137,6 +137,55 @@ internal static class Program
                 var reopened = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(second)!;
                 if (reopened.Threads!.Count != 1 || reopened.Threads[0].Number != 1) throw new Exception("Stock not reused for next import");
                 Console.WriteLine("Tab order, click selection, inline assignment, Add/Delete all, empty catalog and stock reuse passed");
+                var starFile = Path.Combine(root,"examples","dxf-star.dxf");
+                var starSource = await DxfReader.Read(root,starFile);
+                var starCatalog = Path.Combine(Path.GetFullPath(root),"artifacts","ui-star-threads.json");
+                File.WriteAllText(starCatalog,"[{\"Number\":1,\"Rgb\":16763904},{\"Number\":2,\"Rgb\":7352480},{\"Number\":3,\"Rgb\":1214856}]");
+                using var starForm = (Form)Activator.CreateInstance(type,root,starFile,starSource,500,860,740,starCatalog)!;
+                starForm.Opacity = 0; starForm.ShowInTaskbar = false; starForm.Show(form);
+                while ((bool)type.GetField("busy",flags)!.GetValue(starForm)!) await Task.Delay(25);
+                await Task.Delay(600);
+                var starCanvas = type.GetField("preview",flags)!.GetValue(starForm)!;
+                var starWorld = (VectorArtwork)canvasType.GetProperty("RegionArtwork")!.GetValue(starCanvas)!;
+                var disk = starWorld.Regions!.First(r => r.IsHole);
+                var diskPoint = factory.CreatePolygon(disk.Rings[0].Points.Select(p => new NetTopologySuite.Geometries.Coordinate(p.X,p.Y)).ToArray()).InteriorPoint;
+                var diskScreen = (PointF)canvasType.GetMethod("ScreenPoint",flags)!.Invoke(starCanvas,[new PointMm(diskPoint.X,diskPoint.Y)])!;
+                var diskClick = new MouseEventArgs(MouseButtons.Left,1,(int)diskScreen.X,(int)diskScreen.Y,0);
+                foreach (var name in new[] {"OnMouseDown","OnMouseUp","OnMouseClick"}) canvasType.GetMethod(name,flags)!.Invoke(starCanvas,[diskClick]);
+                var starGrid = (DataGridView)type.GetField("trajectoryGrid",flags)!.GetValue(starForm)!;
+                if (starGrid.CurrentRow?.Tag is not EmbroideryTrajectory hit || hit.RegionId != disk.Id) throw new Exception("Nested circle not selectable by click");
+                starGrid.CurrentRow.Cells[0].Value = true;
+                void Choose(Form target,string field,int number)
+                {
+                    var picker = (ComboBox)type.GetField(field,flags)!.GetValue(target)!;
+                    picker.SelectedItem = picker.Items.Cast<EmbroideryThread>().First(t => t.Number == number);
+                    typeof(ComboBox).GetMethod("OnSelectionChangeCommitted",flags)!.Invoke(picker,[EventArgs.Empty]);
+                }
+                Choose(starForm,"regionFillThread",1); Choose(starForm,"regionOutlineThread",2);
+                var starCurrent = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(starForm)!;
+                var body = starCurrent.Regions!.First(r => !r.IsHole);
+                type.GetMethod("SelectRegion",flags)!.Invoke(starForm,[body.Id]);
+                Choose(starForm,"regionFillThread",3); Choose(starForm,"regionOutlineThread",1);
+                var external = starGrid.Rows.Cast<DataGridViewRow>().First(r => r.Tag is EmbroideryTrajectory p && p.RegionId == body.Id && !p.Fill && p.Enabled);
+                starGrid.CurrentCell = external.Cells[2];
+                var externalId = ((EmbroideryTrajectory)external.Tag!).Id;
+                Choose(starForm,"regionOutlineThread",2);
+                starCurrent = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(starForm)!;
+                if (starCurrent.TrajectoryThreads?[externalId] != 2 || starCurrent.Regions!.First(r => r.Id == body.Id).Style.FillThread != 3) throw new Exception("Individual outline assignment changed area fill");
+                Choose(starForm,"regionOutlineThread",1);
+                await Task.Delay(900);
+                starCurrent = (VectorArtwork)type.GetField("artwork",flags)!.GetValue(starForm)!;
+                var starOptions = (ImportOptions)type.GetMethod("Options",flags)!.Invoke(starForm,[])!;
+                var passes = TrajectoryPlanner.Build(starCurrent,starOptions).Where(p => p.Enabled).ToArray();
+                if (passes.Length != 4 || passes.Single(p => p.RegionId == disk.Id && p.Fill).ThreadNumber != 1 || passes.Single(p => p.RegionId == disk.Id && !p.Fill).ThreadNumber != 2 || passes.Single(p => p.RegionId == body.Id && p.Fill).ThreadNumber != 3 || passes.Single(p => p.RegionId == body.Id && !p.Fill).ThreadNumber != 1)
+                    throw new Exception("Requested circle 1/2, star 3/1 scheme not preserved");
+                var generatedStar = EmbroideryGenerator.Generate(starCurrent,starOptions);
+                File.WriteAllText(Path.Combine(root,"artifacts","star-three-threads-ui.ngc"),generatedStar.Gcode);
+                type.GetMethod("SelectRegion",flags)!.Invoke(starForm,[disk.Id]);
+                using (var bitmap = new Bitmap(starForm.Width,starForm.Height)) { starForm.DrawToBitmap(bitmap,new Rectangle(0,0,starForm.Width,starForm.Height)); bitmap.Save(Path.Combine(root,"artifacts","star-circle-045.png")); }
+                starForm.Close();
+                Console.WriteLine("Nested circle click, independent circle 1/2 and star 3/1 assignment, per-outline override and no duplicate circle passed");
+
 
             }
             catch(Exception ex) { failure=ex; }

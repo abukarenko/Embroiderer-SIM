@@ -36,8 +36,9 @@ public static class TrajectoryPlanner
             result.Add(new(fillId, region.Id, true, "Заливка", [], ThreadPalette.Color(artwork, region.Style.FillThread),
                 Enabled(fillId, region.Style.Fill ?? options.Mode == EmbroideryMode.Tatami), region.Style.FillThread ?? 0));
             int part = 0;
-            foreach (var ring in region.Rings)
+            for (int ringIndex = 0; ringIndex < region.Rings.Count; ringIndex++)
             {
+                var ring = region.Rings[ringIndex];
                 var points = ring.Points;
                 int n = points.Count - 1;
                 if (n < 1) continue;
@@ -52,9 +53,11 @@ public static class TrajectoryPlanner
                     chain.Add(points[i + 1]);
                     if (step != n - 1 && groups[i] == groups[(i + 1) % n]) continue;
                     string id = $"R{region.Id}:O{++part}";
-                    result.Add(new(id, region.Id, false, $"Обводка {part}", chain.ToArray(),
-                        ThreadPalette.Color(artwork, region.Style.OutlineThread),
-                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), region.Style.OutlineThread ?? 0));
+                    int number = artwork.TrajectoryThreads?.TryGetValue(id,out var assigned) == true ? assigned : region.Style.OutlineThread ?? 0;
+                    bool sharedHole = ringIndex > 0 && owners[Key(chain[0],chain[1])].Any(owner => owner != region.Id);
+                    result.Add(new(id, region.Id, false, ringIndex == 0 ? $"Внешний {part}" : $"Внутренний {part}", chain.ToArray(),
+                        ThreadPalette.Color(artwork, number),
+                        Enabled(id, !sharedHole && (region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter))), number));
                     chain = [points[(i + 1) % n]];
                 }
             }
