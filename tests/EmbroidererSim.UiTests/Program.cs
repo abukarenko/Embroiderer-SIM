@@ -3,6 +3,88 @@ using EmbroidererSim.Core;
 
 internal static class Program
 {
+    private static void RunPerformanceChecks(string root)
+    {
+        var assembly = Assembly.Load("EmbroidererSim");
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var mainType = assembly.GetType("EmbroidererSim.MainForm",true)!;
+        using var main = (Form)Activator.CreateInstance(mainType,root,Array.Empty<string>())!;
+        var source = "G21G90\n"+string.Join("\n",Enumerable.Range(0,30000).Select(i => FormattableString.Invariant($"G1X{(i%200)*.4:0.0}Y{(i/200)*.4:0.0}")))+"\nM30";
+        var parseWatch = System.Diagnostics.Stopwatch.StartNew();
+        mainType.GetMethod("SetDocument",flags)!.Invoke(main,[source]); parseWatch.Stop();
+        var editor = (RichTextBox)mainType.GetField("code",flags)!.GetValue(main)!;
+        _ = editor.Handle;
+        if (editor.Lines.Length != 500) throw new Exception("Large G-code display not bounded to 500 lines");
+        mainType.GetMethod("ChangeCodePage",flags)!.Invoke(main,[500]);
+        var full = (string)mainType.GetMethod("SourceFromEditor",flags)!.Invoke(main,[])!;
+        if (full != source) throw new Exception("Paging truncated full program");
+        var page = editor.Text.Replace("\r", "").Split('\n'); page[0] = "G1X7Y8"; editor.Text = string.Join("\n",page);
+        var edited = (string)mainType.GetMethod("SourceFromEditor",flags)!.Invoke(main,[])!;
+        var lines = edited.Replace("\r", "").Split('\n');
+        if (lines.Length != 30002 || lines[500] != "G1X7Y8" || lines[^1] != "M30" || lines[1000] != source.Split('\n')[1000]) throw new Exception($"Editing a page lost surrounding G-code: lines={lines.Length} edited500={lines[500]} last={lines[^1]} start={mainType.GetField("codeWindowStart",flags)!.GetValue(main)} dirty={mainType.GetField("codeDirty",flags)!.GetValue(main)} pageLength={page.Length}");
+        var log = mainType.GetMethod("Log",flags)!;
+        for (int i=0;i<20000;i++) log.Invoke(main,[$"serial {i}"]);
+        mainType.GetMethod("FlushJournal",flags)!.Invoke(main,[true]);
+        var journal = (RichTextBox)mainType.GetField("journal",flags)!.GetValue(main)!;
+        if (journal.Lines.Length > 1500 || !journal.Text.EndsWith("serial 19999")) throw new Exception("Native journal is not bounded");
+        var canvasType = assembly.GetType("EmbroidererSim.StitchCanvas",true)!;
+        using var canvas = (Control)Activator.CreateInstance(canvasType)!; canvas.Size = new(1000,700);
+        var doc = DesignDocument.Parse(source);
+        canvasType.GetMethod("SetDocument")!.Invoke(canvas,[doc,true]);
+        var executed = (List<StitchSegment>)canvasType.GetProperty("Executed")!.GetValue(canvas)!; executed.AddRange(doc.Segments);
+        using var bitmap = new Bitmap(canvas.Width,canvas.Height);
+        var drawWatch = System.Diagnostics.Stopwatch.StartNew(); canvas.DrawToBitmap(bitmap,new Rectangle(Point.Empty,canvas.Size)); drawWatch.Stop();
+        long cold = drawWatch.ElapsedMilliseconds; drawWatch.Restart();
+        for (int i=0;i<10;i++)
+        {
+            canvasType.GetProperty("ActiveLine")!.SetValue(canvas,i+1);
+            canvas.DrawToBitmap(bitmap,new Rectangle(Point.Empty,canvas.Size));
+            if ((int)canvasType.GetProperty("RenderedPlanSegments",flags)!.GetValue(canvas)! != 0 || (int)canvasType.GetProperty("RenderedExecutionSegments",flags)!.GetValue(canvas)! != 0) throw new Exception("Cached frame redraws old stitches");
+        }
+        drawWatch.Stop(); long warm = drawWatch.ElapsedMilliseconds;
+        executed.Add(new(new(10,10),new(11,11),false,0,0)); canvas.DrawToBitmap(bitmap,new Rectangle(Point.Empty,canvas.Size));
+        if ((int)canvasType.GetProperty("RenderedExecutionSegments",flags)!.GetValue(canvas)! != 1) throw new Exception("Append did not draw only the new stitch");
+        canvasType.GetMethod("ClearExecution")!.Invoke(canvas,[]); canvas.DrawToBitmap(bitmap,new Rectangle(Point.Empty,canvas.Size));
+        if ((int)canvasType.GetProperty("RenderedExecutionSegments",flags)!.GetValue(canvas)! != 0) throw new Exception("Reset retained executed stitches");
+        var result = $"30,000 G-code lines: parse/display {parseWatch.ElapsedMilliseconds} ms; cold raster {cold} ms; 10 cached frames {warm} ms; 0 old segments redrawn, 1 segment on append. Window editing and 1,500-line journal passed.";
+        File.WriteAllText(Path.Combine(root,"artifacts","performance-046.txt"),result); Console.WriteLine(result);
+    }
+
+    private static async Task RunLiveChecks(string root, Form owner)
+    {
+        var qaRoot = Path.Combine(Path.GetFullPath(root),"artifacts","live-ui-root");
+        foreach (var directory in new[] {"engine","engine/native","firmware/manual","examples"}) Directory.CreateDirectory(Path.Combine(qaRoot,directory));
+        foreach (var file in Directory.GetFiles(Path.Combine(root,"engine"),"*.py")) File.Copy(file,Path.Combine(qaRoot,"engine",Path.GetFileName(file)),true);
+        foreach (var file in Directory.GetFiles(Path.Combine(root,"engine","native"))) File.Copy(file,Path.Combine(qaRoot,"engine","native",Path.GetFileName(file)),true);
+        File.Copy(Path.Combine(root,"firmware","manual","Embroiderer.elf"),Path.Combine(qaRoot,"firmware","manual","Embroiderer.elf"),true);
+        File.Copy(Path.Combine(root,"examples","flower.ngc"),Path.Combine(qaRoot,"examples","flower.ngc"),true);
+        File.WriteAllText(Path.Combine(qaRoot,"runtime.json"),System.Text.Json.JsonSerializer.Serialize(new {python=Path.GetFullPath(Path.Combine(root,".venv","Scripts","python.exe"))}));
+        var type = Assembly.Load("EmbroidererSim").GetType("EmbroidererSim.MainForm",true)!;
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var main = (Form)Activator.CreateInstance(type,qaRoot,Array.Empty<string>())!;
+        main.Opacity = 0; main.ShowInTaskbar = false; main.Show(owner);
+        async Task Until(Func<bool> predicate)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (!predicate()) { if (watch.ElapsedMilliseconds > 30000) throw new Exception("Live desktop firmware timeout"); await Task.Delay(25); }
+        }
+        await Until(() => (bool)type.GetField("ready",flags)!.GetValue(main)!); await Task.Delay(300);
+        type.GetMethod("SetDocument",flags)!.Invoke(main,["G21G90\nM100\n(NEEDLE 1)\n(THREAD #FF0000)\nG1X1F1000\nM6\n(NEEDLE 2)\n(THREAD #00BB00)\nG1X2\nM30"]);
+        await (Task)type.GetMethod("Reset",flags)!.Invoke(main,[])!;
+        await (Task)type.GetMethod("Run",flags)!.Invoke(main,[])!;
+        System.Text.Json.JsonElement? State() => (System.Text.Json.JsonElement?)type.GetField("latest",flags)!.GetValue(main);
+        await Until(() => State() is { } s && s.GetProperty("state").GetInt32() == 16);
+        var run = (ToolStripButton)type.GetField("run",flags)!.GetValue(main)!;
+        if (!run.Enabled || run.Text?.Contains("Продолжить") != true) throw new Exception("M6 hold not delivered to desktop controls");
+        using (var image = new Bitmap(main.Width,main.Height)) { main.DrawToBitmap(image,new Rectangle(Point.Empty,main.Size)); image.Save(Path.Combine(root,"artifacts","live-ui-046.png")); }
+        await (Task)type.GetMethod("Run",flags)!.Invoke(main,[])!;
+        await Until(() => State() is { } s && s.GetProperty("finished").GetBoolean());
+        var canvas = type.GetField("canvas",flags)!.GetValue(main)!;
+        var executed = (List<StitchSegment>)canvas.GetType().GetProperty("Executed")!.GetValue(canvas)!;
+        if (executed.Count != 2 || Math.Abs(State()!.Value.GetProperty("x").GetDouble()-2) > .01) throw new Exception("Desktop lost stitch events or final position");
+        main.Close(); Console.WriteLine("Live desktop: boot, real M6 hold, resume, two stitches and completion passed (isolated EEPROM)");
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -11,6 +93,7 @@ internal static class Program
         Exception? failure = null;
         var type = Assembly.Load("EmbroidererSim").GetType("EmbroidererSim.DxfImportDialog", true)!;
         var root = args[0];
+        if (args.Contains("--performance-only")) { RunPerformanceChecks(root); return 0; }
         var file = Path.Combine(root,"examples","colors1.dxf");
         var artwork = DxfReader.Read(root,file).GetAwaiter().GetResult();
         var catalog = Path.Combine(Path.GetFullPath(root),"artifacts","ui-thread-catalog.json");
@@ -39,6 +122,8 @@ internal static class Program
                 while ((bool)type.GetField("busy",flags)!.GetValue(form)!) await Task.Delay(25);
                 await (Task)type.GetMethod("ShowRegionsPreview",flags)!.Invoke(form,[false])!;
                 await Task.Delay(600);
+                ((TabControl)type.GetField("parameterTabs",flags)!.GetValue(form)!).SelectedIndex = 3;
+                await Task.Delay(50);
                 var grid = (DataGridView)type.GetField("trajectoryGrid",flags)!.GetValue(form)!;
                 var row = grid.Rows.Cast<DataGridViewRow>().First(r => r.Tag is EmbroideryTrajectory p && !p.Fill && p.Points.Count > 2);
                 var pathId = ((EmbroideryTrajectory)row.Tag!).Id;
@@ -50,7 +135,7 @@ internal static class Program
                 if (edited.TrajectoryEnabled?[pathId] != false) throw new Exception("Checkbox did not exclude path");
                 var canvas = type.GetField("preview",flags)!.GetValue(form)!;
                 if (canvas.GetType().GetProperty("SelectedPathId")!.GetValue(canvas) as string != pathId)
-                    throw new Exception("Path selection lost during preview refresh");
+                    throw new Exception($"Path selection lost during preview refresh: expected={pathId} actual={canvas.GetType().GetProperty("SelectedPathId")!.GetValue(canvas)} current={(grid.CurrentRow?.Tag as EmbroideryTrajectory)?.Id} tab={((TabControl)type.GetField("parameterTabs",flags)!.GetValue(form)!).SelectedIndex}");
                 if (canvas.GetType().GetProperty("SelectedBoundary")!.GetValue(canvas) is null)
                     throw new Exception("Disabled boundary not highlighted");
                 IEnumerable<Control> Descendants(Control c) => c.Controls.Cast<Control>().SelectMany(x => new[] { x }.Concat(Descendants(x)));
@@ -184,6 +269,8 @@ internal static class Program
                 type.GetMethod("SelectRegion",flags)!.Invoke(starForm,[disk.Id]);
                 using (var bitmap = new Bitmap(starForm.Width,starForm.Height)) { starForm.DrawToBitmap(bitmap,new Rectangle(0,0,starForm.Width,starForm.Height)); bitmap.Save(Path.Combine(root,"artifacts","star-circle-045.png")); }
                 starForm.Close();
+                RunPerformanceChecks(root);
+                await RunLiveChecks(root,form);
                 Console.WriteLine("Nested circle click, independent circle 1/2 and star 3/1 assignment, per-outline override and no duplicate circle passed");
 
 

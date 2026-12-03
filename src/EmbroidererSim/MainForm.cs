@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using System.Diagnostics;
 using System.Text.Json;
 using EmbroidererSim.Core;
 
@@ -38,6 +39,17 @@ internal sealed class MainForm : Form
     private readonly List<Button> liveButtons = [];
     private readonly Button readSettings = new() { Text = "Считать $$ / отменить правки", AutoSize = true };
     private readonly ComboBox settingsGroup = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 160 };
+    private readonly FirmwareInbox inbox = new();
+    private readonly BoundedJournal logBuffer = new();
+    private readonly System.Windows.Forms.Timer uiTimer = new() { Interval = 50 };
+    private readonly FlowLayoutPanel codePages = new() { Dock = DockStyle.Top, Height = 30 };
+    private readonly Button previousPage = new() { Text = "← 500 строк", AutoSize = true };
+    private readonly Button nextPage = new() { Text = "500 строк →", AutoSize = true };
+    private long lastJournalPaint;
+    private int codeWindowStart, codeWindowCount, journalRevision = -1;
+    private bool loadingCode, codeDirty, drawingDirty;
+    private const int CodePageSize = 500, FullEditorLimit = 1200;
+    private string? lastSettingsFingerprint;
     private JsonElement? latest;
     private int previousLine = -2;
     private string fileName = "Демонстрация · два цвета";
@@ -49,7 +61,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.4.5 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.4.6 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -123,8 +135,12 @@ internal sealed class MainForm : Form
         var tabs = new TabControl { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10), Margin = new Padding(0) };
         var sourceTab = new TabPage("G-code") { Padding = new Padding(8), BackColor = Color.White };
         var applyCode = new Button { Text = "Применить текст и обновить план", Dock = DockStyle.Bottom, Height = 34, FlatStyle = FlatStyle.Flat };
-        applyCode.Click += async (_, _) => await Guard(async () => { SetDocument(code.Text); await Reset(); });
-        sourceTab.Controls.Add(code); sourceTab.Controls.Add(activeLine); sourceTab.Controls.Add(applyCode);
+        applyCode.Click += async (_, _) => await Guard(async () => { SetDocument(SourceFromEditor()); await Reset(); });
+        codePages.Controls.Add(previousPage); codePages.Controls.Add(nextPage);
+        previousPage.Click += (_,_) => ChangeCodePage(-CodePageSize); nextPage.Click += (_,_) => ChangeCodePage(CodePageSize);
+        code.TextChanged += (_,_) => { if (!loadingCode) { codeDirty = true; UpdateCodePageButtons(); } };
+        sourceTab.Controls.Add(code); sourceTab.Controls.Add(codePages); sourceTab.Controls.Add(activeLine); sourceTab.Controls.Add(applyCode);
+        code.VisibleChanged += (_,_) => { if (code.Visible && latest is { } value) HighlightCode(value.GetProperty("line").GetInt32()); };
         var logTab = new TabPage("Журнал") { Padding = new Padding(4) };
         var input = new TextBox { Dock = DockStyle.Bottom, PlaceholderText = "Команда + Enter, например $$ или M8", Font = new Font("Consolas", 10) };
         input.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; var text = input.Text.Trim(); input.Clear(); if (text.Length > 0) await Guard(() => Send(new { op = "command", text })); } };
@@ -135,11 +151,8 @@ internal sealed class MainForm : Form
         var statusBar = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = Color.FromArgb(230, 237, 229), Font = new Font("Segoe UI", 9) };
         statusBar.Items.Add(footer); statusBar.Items.Add(pointer); statusBar.Items.Add(progress); layout.Controls.Add(statusBar, 0, 3);
 
-        session.Message += message =>
-        {
-            var generation = session.Generation;
-            Post(() => { if (session.Generation == generation) Receive(message); });
-        };
+        session.Message += message => inbox.Add(session.Generation,message);
+        uiTimer.Tick += (_,_) => FlushMessages(); uiTimer.Start();
         session.Diagnostic += message => Post(() => Log(message));
         session.Ended += exitCode =>
         {
@@ -152,7 +165,7 @@ internal sealed class MainForm : Form
         hardwareButton.MouseDown += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = true })); };
         hardwareButton.MouseUp += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = false })); };
         hardwareButton.MouseCaptureChanged += async (_, _) => { if (ready && !hardwareButton.Capture) await Guard(() => Send(new { op = "button", pressed = false })); };
-        FormClosing += (_, _) => { closing = true; captureTimer.Stop(); session.Dispose(); };
+        FormClosing += (_, _) => { closing = true; uiTimer.Stop(); inbox.Dispose(); captureTimer.Stop(); session.Dispose(); };
         Shown += async (_, _) => await Guard(() =>
         {
             session.Start(root, "manual");
@@ -261,7 +274,7 @@ internal sealed class MainForm : Form
 
     private void SetDocument(string source)
     {
-        document = DesignDocument.Parse(source); code.Text = source; canvas.SetDocument(document); started = false; previousLine = -2;
+        document = DesignDocument.Parse(source); codeDirty = false; DisplayCodeWindow(0); canvas.SetDocument(document); started = false; previousLine = -2;
         fileLabel.Text = fileName;
         designInfo.Text = $"ПЛАН G-CODE\n{document.Stitches:N0} стежков\n{document.Width:F1} × {document.Height:F1} мм\nНить по плану: {document.ThreadLength:F0} мм";
         foreach (var warning in document.Warnings) Log(warning);
@@ -306,12 +319,12 @@ internal sealed class MainForm : Form
     private async Task Save()
     {
         using var dialog = new SaveFileDialog { Filter = "G-code|*.ngc|Все файлы|*.*", FileName = "embroidery.ngc" };
-        if (dialog.ShowDialog(this) == DialogResult.OK) { await File.WriteAllTextAsync(dialog.FileName, code.Text); footer.Text = "Сохранено: " + dialog.FileName; }
+        if (dialog.ShowDialog(this) == DialogResult.OK) { await File.WriteAllTextAsync(dialog.FileName, SourceFromEditor()); footer.Text = "Сохранено: " + dialog.FileName; }
     }
 
     private async Task Reset()
     {
-        settingsApplying = false; started = false; latest = null; previousLine = -2; canvas.Executed.Clear(); canvas.Cuts.Clear(); canvas.Position = new(); canvas.Invalidate();
+        settingsApplying = false; started = false; latest = null; previousLine = -2; canvas.ClearExecution(); canvas.Position = new(); canvas.Invalidate();
         if (engineFailed || !session.IsConnected)
         {
             ready = false; engineFailed = false; state.Text = "Перезапуск…";
@@ -331,14 +344,14 @@ internal sealed class MainForm : Form
     {
         if (latest is JsonElement snapshot && snapshot.GetProperty("state").GetInt32() == 16) { await Send(new { op = "resume" }); return; }
         if (latest is JsonElement old && old.GetProperty("finished").GetBoolean()) await Reset();
-        if (code.Text != document.Source) { SetDocument(code.Text); await Reset(); }
+        if (codeDirty) { SetDocument(SourceFromEditor()); await Reset(); }
         started = true; await Send(new { op = "start" }); UpdateButtons();
     }
 
     private async Task Step()
     {
         if (latest is JsonElement old && old.GetProperty("finished").GetBoolean()) await Reset();
-        if (code.Text != document.Source) { SetDocument(code.Text); await Reset(); }
+        if (codeDirty) { SetDocument(SourceFromEditor()); await Reset(); }
         started = true; await Send(new { op = "step" }); UpdateButtons();
     }
 
@@ -365,8 +378,8 @@ internal sealed class MainForm : Form
                 canvas.Executed.Add(new(new(message.GetProperty("x0").GetDouble(), message.GetProperty("y0").GetDouble()),
                     new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble()), false,
                     message.GetProperty("color").GetInt32(), message.GetProperty("line").GetInt32()));
-                canvas.Invalidate(); break;
-            case "trim": canvas.Cuts.Add(new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble())); canvas.Invalidate(); Log("Обрезка нити"); break;
+                drawingDirty = true; break;
+            case "trim": canvas.Cuts.Add(new(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble())); drawingDirty = true; Log("Обрезка нити"); break;
             case "serial":
                 var serialText = message.GetProperty("text").GetString();
                 Log("← " + serialText);
@@ -394,8 +407,8 @@ internal sealed class MainForm : Form
         try
         {
             var folder = Path.Combine(root, "data"); Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(folder, "recovery.ngc"), code.Text);
-            File.WriteAllText(Path.Combine(folder, "last-error.log"), journal.Text);
+            File.WriteAllText(Path.Combine(folder, "recovery.ngc"), SourceFromEditor());
+            File.WriteAllText(Path.Combine(folder, "last-error.log"), logBuffer.Text);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log("Не удалось сохранить диагностику: " + ex.Message); }
         UpdateButtons();
@@ -415,15 +428,18 @@ internal sealed class MainForm : Form
             if (firmwareState == 16 && !s.GetProperty("tail").GetBoolean() && document.Lines.ElementAtOrDefault(s.GetProperty("line").GetInt32())?.Trim() == "M6")
                 state.Text = $"Смена нити № {spool}";
         }
+        var oldNeedle = (needle.Phase,needle.Down,needle.Motor,needle.Lamp,needle.Tail);
         needle.Phase = s.GetProperty("phase").GetDouble(); needle.Down = s.GetProperty("needleDown").GetBoolean(); needle.Motor = s.GetProperty("motor").GetBoolean();
-        needle.Lamp = s.GetProperty("lamp").GetBoolean(); needle.Tail = s.GetProperty("tail").GetBoolean(); needle.Invalidate();
-        canvas.Position = new(x, y); canvas.NeedleDown = needle.Down; canvas.ActiveLine = s.GetProperty("line").GetInt32(); canvas.Invalidate();
+        needle.Lamp = s.GetProperty("lamp").GetBoolean(); needle.Tail = s.GetProperty("tail").GetBoolean();
+        if (oldNeedle != (needle.Phase,needle.Down,needle.Motor,needle.Lamp,needle.Tail)) needle.Invalidate();
+        var position = new PointMm(x,y); int active = s.GetProperty("line").GetInt32();
+        if (canvas.Position != position || canvas.NeedleDown != needle.Down || canvas.ActiveLine != active)
+        { canvas.Position = position; canvas.NeedleDown = needle.Down; canvas.ActiveLine = active; drawingDirty = true; }
         var line = s.GetProperty("line").GetInt32();
-        if (line != previousLine && line >= 0 && line < code.Lines.Length)
+        if (line != previousLine && line >= 0 && line < document.Lines.Length)
         {
-            previousLine = line; activeLine.Text = $"Выполняется строка {line + 1} из {document.Lines.Length}";
-            var first = code.GetFirstCharIndexFromLine(line);
-            if (first >= 0 && (code.ReadOnly || started)) { code.Select(first, code.Lines[line].Length); code.ScrollToCaret(); }
+            previousLine = line; HighlightCode(line);
+            activeLine.Text = $"Выполняется строка {line + 1} из {document.Lines.Length}" + CodeRangeLabel;
         }
         progress.Value = s.GetProperty("total").GetInt32() == 0 ? 0 : Math.Clamp((s.GetProperty("ack").GetInt32() + 1) * 100 / Math.Max(1, document.Lines.Length), 0, 100);
         if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; activeLine.Text = "Программа завершена"; }
@@ -431,16 +447,21 @@ internal sealed class MainForm : Form
         if (s.TryGetProperty("overrides", out var overrides)) overrideInfo.Text = $"Подача {overrides.GetProperty("feed").GetInt32()}% · Привод {overrides.GetProperty("spindle").GetInt32()}%";
         if (s.TryGetProperty("actualSpeed", out var actualSpeed))
             simulationInfo.Text = $"Время: задано {(SimulationSpeed == 0 ? "Максимум" : SimulationSpeed.ToString("0.##") + "×")}, фактически {actualSpeed.GetDouble():F2}×\nМаксимум модели: {maxRpm.Value} ст/мин\nПланировщик таймеров: {(s.TryGetProperty("engine", out var engine) ? engine.GetString() : "python")}\nОграничение скорости: цикл иглы, XY и производительность эмулятора.";
-        loadingSettings = true;
-        foreach (DataGridViewRow row in settingsGrid.Rows)
-            if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value))
-            {
-                var text = value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
-                row.Cells[2].Value = text;
-                if (!settingsDirty && !settingsGrid.IsCurrentCellInEditMode && !settingsApplying)
-                { row.Cells[3].Value = text; row.Cells[3].Style.BackColor = Color.Empty; }
-            }
-        loadingSettings = false;
+        var fingerprint = s.GetProperty("settings").GetRawText()+settingsDirty+settingsApplying+settingsGrid.IsCurrentCellInEditMode;
+        if (fingerprint != lastSettingsFingerprint)
+        {
+            lastSettingsFingerprint = fingerprint;
+            loadingSettings = true;
+            foreach (DataGridViewRow row in settingsGrid.Rows)
+                if (s.GetProperty("settings").TryGetProperty(Convert.ToString(row.Cells[0].Value) ?? "", out var value))
+                {
+                    var text = value.GetDouble().ToString("0.###", CultureInfo.InvariantCulture);
+                    if (!Equals(row.Cells[2].Value,text)) row.Cells[2].Value = text;
+                    if (!settingsDirty && !settingsGrid.IsCurrentCellInEditMode && !settingsApplying)
+                    { if (!Equals(row.Cells[3].Value,text)) row.Cells[3].Value = text; if (row.Cells[3].Style.BackColor != Color.Empty) row.Cells[3].Style.BackColor = Color.Empty; }
+                }
+            loadingSettings = false;
+        }
         UpdateButtons();
     }
 
@@ -451,17 +472,84 @@ internal sealed class MainForm : Form
         run.Enabled = ready && !settingsApplying && (!isRunning || onHold); run.Text = onHold ? "▶  Продолжить" : "▶  Пуск";
         pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && !settingsApplying && (!isRunning || onHold); reset.Enabled = (ready || engineFailed) && !settingsApplying;
         variant.Enabled = !isRunning && !settingsApplying; importDxf.Enabled = ready && !isRunning && !settingsApplying; hardwareButton.Enabled = ready;
-        code.ReadOnly = started && isRunning;
+        if (code.ReadOnly != (started && isRunning)) code.ReadOnly = started && isRunning;
         applySettings.Enabled = ready && !settingsApplying && !isRunning && !(latest?.GetProperty("motor").GetBoolean() ?? false) && !onHold && latest?.GetProperty("state").GetInt32() == 0;
         readSettings.Enabled = applySettings.Enabled;
         foreach (var button in liveButtons) button.Enabled = ready && !settingsApplying;
         speed.Enabled = maxRpm.Enabled = ready;
-        settingsGrid.ReadOnly = !applySettings.Enabled;
+        if (settingsGrid.ReadOnly == applySettings.Enabled) settingsGrid.ReadOnly = !applySettings.Enabled;
+        UpdateCodePageButtons();
     }
 
-    private void Log(string text)
+    private string CodeRangeLabel => document.Lines.Length > FullEditorLimit ? $" · окно {codeWindowStart+1}–{codeWindowStart+codeWindowCount}" : "";
+
+    private void UpdateCodePageButtons()
     {
-        if (journal.TextLength > 180000) journal.Text = journal.Text[^90000..];
-        journal.AppendText(text + Environment.NewLine); journal.SelectionStart = journal.TextLength; journal.ScrollToCaret();
+        previousPage.Enabled = !codeDirty && !code.ReadOnly && codeWindowStart > 0;
+        nextPage.Enabled = !codeDirty && !code.ReadOnly && codeWindowStart+codeWindowCount < document.Lines.Length;
     }
+
+    private void DisplayCodeWindow(int first)
+    {
+        bool paged = document.Lines.Length > FullEditorLimit;
+        codeWindowStart = paged ? Math.Clamp(first,0,document.Lines.Length-1) : 0;
+        codeWindowCount = paged ? Math.Min(CodePageSize,document.Lines.Length-codeWindowStart) : document.Lines.Length;
+        loadingCode = true;
+        try
+        {
+            code.Text = paged ? string.Join("\n",document.Lines.Skip(codeWindowStart).Take(codeWindowCount)) : document.Source;
+            code.ClearUndo();
+        }
+        finally { loadingCode = false; }
+        codePages.Visible = paged; UpdateCodePageButtons();
+    }
+
+    private void ChangeCodePage(int delta)
+    {
+        if (codeDirty || code.ReadOnly) return;
+        DisplayCodeWindow(Math.Max(0,codeWindowStart+delta));
+        activeLine.Text = $"G-code: {document.Lines.Length} строк" + CodeRangeLabel;
+    }
+
+    private string SourceFromEditor()
+    {
+        if (!codeDirty) return document.Source;
+        if (document.Lines.Length <= FullEditorLimit) return code.Text;
+        return string.Join("\n",document.Lines.Take(codeWindowStart).Concat(code.Text.Replace("\r", "").Split('\n')).Concat(document.Lines.Skip(codeWindowStart+codeWindowCount)));
+    }
+
+    private void HighlightCode(int line)
+    {
+        if (!code.Visible || codeDirty || line < 0 || line >= document.Lines.Length) return;
+        if (line < codeWindowStart || line >= codeWindowStart+codeWindowCount) DisplayCodeWindow(line/CodePageSize*CodePageSize);
+        int first = code.GetFirstCharIndexFromLine(line-codeWindowStart);
+        if (first >= 0 && (code.ReadOnly || started)) { code.Select(first,document.Lines[line].Length); code.ScrollToCaret(); }
+    }
+
+    private void FlushMessages()
+    {
+        var watch = Stopwatch.StartNew();
+        int processed = 0;
+        while (processed < 1024 && watch.ElapsedMilliseconds < 8 && inbox.TryTake(out var item))
+        { if (item.Generation == session.Generation) Receive(item.Message); processed++; }
+        if (inbox.TakeState() is { } stateMessage && stateMessage.Generation == session.Generation) Receive(stateMessage.Message);
+        if (drawingDirty) { canvas.Invalidate(); drawingDirty = false; }
+        FlushJournal();
+    }
+
+    private void FlushJournal(bool force = false)
+    {
+        if ((!journal.Visible && !force) || journalRevision == logBuffer.Revision || !force && Environment.TickCount64-lastJournalPaint < 250) return;
+        lastJournalPaint = Environment.TickCount64;
+        journalRevision = logBuffer.Revision;
+        journal.Text = logBuffer.Text; journal.ClearUndo(); journal.SelectionStart = journal.TextLength; journal.ScrollToCaret();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { closing = true; uiTimer.Stop(); inbox.Dispose(); session.Dispose(); uiTimer.Dispose(); captureTimer.Dispose(); }
+        base.Dispose(disposing);
+    }
+
+    private void Log(string text) => logBuffer.Add(text);
 }

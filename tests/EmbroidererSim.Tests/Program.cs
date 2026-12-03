@@ -1,6 +1,28 @@
 ﻿using EmbroidererSim.Core;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+var journal = new BoundedJournal();
+for (int i=0;i<20000;i++) journal.Add($"event {i}");
+Check(journal.Count == 1500 && journal.Text.StartsWith("event 18500") && journal.Text.EndsWith("event 19999"),"Journal keeps exact bounded tail");
+journal.Add(new string('x',1000000)); Check(journal.Text.Length < 180000,"Huge log message is bounded");
+using (var inbox = new FirmwareInbox(32))
+{
+    for (int i=0;i<1000;i++) inbox.Add(1,System.Text.Json.JsonSerializer.SerializeToElement(new { type="state",index=i }));
+    Check(inbox.Count == 0 && inbox.TakeState()!.Value.Message.GetProperty("index").GetInt32() == 999,"State snapshots coalesce without queue growth");
+    var producer = Task.Run(() => { for (int i=0;i<500;i++) inbox.Add(1,System.Text.Json.JsonSerializer.SerializeToElement(new { type="stitch",index=i })); });
+    int received = 0;
+    while (!producer.IsCompleted || inbox.Count > 0)
+    {
+        if (inbox.TryTake(out var item)) Check(item.Message.GetProperty("index").GetInt32() == received++,"Bounded inbox preserves all stitches in order");
+        else await Task.Delay(1);
+        Check(inbox.Count <= 32,"Inbox capacity respected");
+    }
+    await producer; Check(received == 500,"No stitch events lost under backpressure");
+    for (int i=0;i<32;i++) inbox.Add(1,System.Text.Json.JsonSerializer.SerializeToElement(new {type="stitch"}));
+    var blocked = Task.Run(() => inbox.Add(1,System.Text.Json.JsonSerializer.SerializeToElement(new {type="stitch"})));
+    inbox.Dispose(); await blocked.WaitAsync(TimeSpan.FromSeconds(3));
+}
+Console.WriteLine("Bounded journal, latest state, ordered events, capacity and cancellation passed");
 var d = DesignDocument.Parse("G21G90\nG0X10Y5\nG1X11F1000\nG91\nG1Y2\nM6\nG1X-1\nG92X0Y0\nG90\nG1X1Y1");
 Check(d.Segments.Count == 5 && d.Stitches == 4, "Stitch and jump classification");
 Check(d.Segments[0].Jump && d.Segments[0].To == new PointMm(10, 5), "Absolute rapid");
@@ -185,6 +207,7 @@ if (args.Length >= 2 && args[0] == "--test-regions")
         : new(FillThread:3,OutlineThread:1,Fill:true,Outline:true) }).ToList() };
     star = ThreadPalette.Ensure(star);
     var starPaths = TrajectoryPlanner.Build(star,pathOptions);
+    Check(starPaths.Count(p => !p.Fill) == 2,"Internal contours do not exist as trajectories");
     Check(starPaths.Count(p => p.Enabled && p.Fill) == 2 && starPaths.Count(p => p.Enabled && !p.Fill) == 2,"Two independent fills and two outlines; no duplicate circular pass");
     var inner = star.Regions!.First(r => r.IsHole);
     var outer = star.Regions!.First(r => !r.IsHole);

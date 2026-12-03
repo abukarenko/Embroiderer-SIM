@@ -21,24 +21,42 @@ public sealed class DesignDocument
     public IReadOnlyList<StitchSegment> Segments { get; }
     public IReadOnlyList<string> Warnings { get; }
     public string[] Lines { get; }
-    public double MinX => Segments.SelectMany(s => new[] { s.From.X, s.To.X }).DefaultIfEmpty(0).Min();
-    public double MaxX => Segments.SelectMany(s => new[] { s.From.X, s.To.X }).DefaultIfEmpty(0).Max();
-    public double MinY => Segments.SelectMany(s => new[] { s.From.Y, s.To.Y }).DefaultIfEmpty(0).Min();
-    public double MaxY => Segments.SelectMany(s => new[] { s.From.Y, s.To.Y }).DefaultIfEmpty(0).Max();
-    public double Width => MaxX - MinX;
-    public double Height => MaxY - MinY;
-    public int Stitches => Segments.Count(s => !s.Jump);
-    public double ThreadLength => Segments.Where(s => !s.Jump).Sum(s => s.From.DistanceTo(s.To));
+    public double MinX { get; }
+    public double MaxX { get; }
+    public double MinY { get; }
+    public double MaxY { get; }
+    public double Width => MaxX-MinX;
+    public double Height => MaxY-MinY;
+    public int Stitches { get; }
+    public double ThreadLength { get; }
 
-    private DesignDocument(string source, List<StitchSegment> segments, List<string> warnings, Dictionary<int,int> colors, Dictionary<int,int> numbers)
-    { ThreadNumbers = numbers; ThreadColors = colors; Source = source; Lines = source.Replace("\r", "").Split('\n'); Segments = segments; Warnings = warnings; }
+    private DesignDocument(string source, string[] lines, List<StitchSegment> segments, List<string> warnings, Dictionary<int,int> colors, Dictionary<int,int> numbers)
+    {
+        ThreadNumbers = numbers; ThreadColors = colors; Source = source; Lines = lines; Segments = segments; Warnings = warnings;
+        if (segments.Count == 0) return;
+        MinX = MaxX = segments[0].From.X; MinY = MaxY = segments[0].From.Y;
+        foreach (var s in segments)
+        {
+            MinX = Math.Min(MinX,Math.Min(s.From.X,s.To.X)); MaxX = Math.Max(MaxX,Math.Max(s.From.X,s.To.X));
+            MinY = Math.Min(MinY,Math.Min(s.From.Y,s.To.Y)); MaxY = Math.Max(MaxY,Math.Max(s.From.Y,s.To.Y));
+            if (!s.Jump) { Stitches++; ThreadLength += s.From.DistanceTo(s.To); }
+        }
+    }
+
+    public IEnumerable<StitchSegment> SegmentsOnLine(int line)
+    {
+        int lo = 0, hi = Segments.Count;
+        while (lo < hi) { int mid = lo+(hi-lo)/2; if (Segments[mid].Line < line) lo = mid+1; else hi = mid; }
+        for (int i=lo; i<Segments.Count && Segments[i].Line==line; i++) yield return Segments[i];
+    }
 
     public static DesignDocument Parse(string source)
     {
         var numbers = new Dictionary<int,int>();
         var colors = new Dictionary<int,int>();
         var segments = new List<StitchSegment>();
-        var warnings = new List<string>();
+        var warnings = new List<string>(); int omitted = 0;
+        void Warn(string warning) { if (warnings.Count < 200) warnings.Add(warning); else omitted++; }
         var position = new PointMm(0, 0);
         var offset = new PointMm(0, 0);
         var absolute = true;
@@ -77,14 +95,15 @@ public sealed class DesignDocument
                 continue;
             }
             if (codes.Any(g => g is not (0 or 1 or 20 or 21 or 90 or 91 or 94)))
-            { warnings.Add($"Строка {index + 1}: неподдерживаемая геометрия предпросмотра"); continue; }
+            { Warn($"Строка {index + 1}: неподдерживаемая геометрия предпросмотра"); continue; }
             var target = new PointMm(xs.Count == 0 ? position.X : xs[^1].Value * unit + (absolute ? offset.X : position.X),
                                      ys.Count == 0 ? position.Y : ys[^1].Value * unit + (absolute ? offset.Y : position.Y));
             if (!double.IsFinite(target.X) || !double.IsFinite(target.Y) || Math.Abs(target.X) > 1e6 || Math.Abs(target.Y) > 1e6)
-            { warnings.Add($"Строка {index + 1}: координаты вне диапазона предпросмотра"); continue; }
+            { Warn($"Строка {index + 1}: координаты вне диапазона предпросмотра"); continue; }
             if (position.DistanceTo(target) > 0.00001) segments.Add(new(position, target, motion == 0, thread, index, pathId));
             position = target;
         }
-        return new(source, segments, warnings, colors, numbers);
+        if (omitted > 0) warnings.Add($"Ещё предупреждений: {omitted}.");
+        return new(source, lines, segments, warnings, colors, numbers);
     }
 }

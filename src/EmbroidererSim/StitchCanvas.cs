@@ -1,5 +1,6 @@
 ﻿using System.Drawing.Drawing2D;
 using System.ComponentModel;
+using System.Drawing.Imaging;
 using EmbroidererSim.Core;
 
 namespace EmbroidererSim;
@@ -37,6 +38,12 @@ internal sealed class StitchCanvas : Control
     public bool MoveArtwork { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public double ShortStitchThreshold { get; set; }
+    private Bitmap? planLayer, executionLayer;
+    private (Size Size,double Scale,PointF Center,DesignDocument Document,bool Jumps)? planKey;
+    private (Size Size,double Scale,PointF Center,DesignDocument Document,string? Selection,double Short)? executionKey;
+    private int cachedExecutionCount;
+    internal int RenderedPlanSegments { get; private set; }
+    internal int RenderedExecutionSegments { get; private set; }
     private double scale = 12;
     private PointF center;
     private Point mouse, mouseDown;
@@ -81,7 +88,7 @@ internal sealed class StitchCanvas : Control
     }
 
     public void SetDocument(DesignDocument document, bool fit = true)
-    { Document = document; Executed.Clear(); Cuts.Clear(); Position = new(); if (fit) Fit(); else Invalidate(); }
+    { Document = document; ClearExecution(); planKey = null; Position = new(); if (fit) Fit(); else Invalidate(); }
 
     public void Fit()
     {
@@ -97,6 +104,66 @@ internal sealed class StitchCanvas : Control
     { base.OnResize(e); if (!initialFit || Executed.Count == 0) Fit(); }
     private PointMm World(Point p) => new((p.X - center.X) / scale, (center.Y - p.Y) / scale);
     private PointF ScreenPoint(PointMm p) => new((float)(center.X + p.X * scale), (float)(center.Y - p.Y * scale));
+
+    public void ClearExecution()
+    { Executed.Clear(); Cuts.Clear(); executionKey = null; cachedExecutionCount = 0; }
+
+    private bool OnScreen(PointF a,PointF b) => Math.Max(a.X,b.X) >= -5 && Math.Min(a.X,b.X) <= Width+5 && Math.Max(a.Y,b.Y) >= -5 && Math.Min(a.Y,b.Y) <= Height+5;
+
+    private void EnsurePlanLayer()
+    {
+        var key = (ClientSize,scale,center,Document,ShowJumps);
+        if (planKey == key && planLayer is not null) return;
+        if (planLayer?.Size != ClientSize) { planLayer?.Dispose(); planLayer = new Bitmap(Math.Max(1,Width),Math.Max(1,Height),PixelFormat.Format32bppPArgb); }
+        using var graphics = Graphics.FromImage(planLayer!); graphics.Clear(Color.Transparent); graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        var pens = new Dictionary<int,Pen>();
+        try
+        {
+            foreach (var segment in Document.Segments)
+            {
+                if (segment.Jump && !ShowJumps) continue;
+                var a = ScreenPoint(segment.From); var b = ScreenPoint(segment.To); if (!OnScreen(a,b)) continue;
+                var color = segment.Jump ? Color.FromArgb(140,148,148,138) : Color.FromArgb(70,ThreadColor(segment.Thread));
+                if (!pens.TryGetValue(color.ToArgb(),out var pen))
+                { pens[color.ToArgb()] = pen = new Pen(color,1.1f); if (segment.Jump) pen.DashStyle = DashStyle.Dash; }
+                graphics.DrawLine(pen,a,b); RenderedPlanSegments++;
+            }
+        }
+        finally { foreach (var pen in pens.Values) pen.Dispose(); }
+        planKey = key;
+    }
+
+    private void EnsureExecutionLayer()
+    {
+        var key = (ClientSize,scale,center,Document,SelectedPathId,ShortStitchThreshold);
+        bool rebuild = executionKey != key || cachedExecutionCount > Executed.Count;
+        if (executionLayer?.Size != ClientSize)
+        { executionLayer?.Dispose(); executionLayer = new Bitmap(Math.Max(1,Width),Math.Max(1,Height),PixelFormat.Format32bppPArgb); rebuild = true; }
+        if (!rebuild && cachedExecutionCount == Executed.Count) return;
+        using var graphics = Graphics.FromImage(executionLayer!); graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        if (rebuild) { graphics.Clear(Color.Transparent); cachedExecutionCount = 0; }
+        var inks = new Dictionary<(int,bool),(Pen Pen,SolidBrush Brush)>();
+        try
+        {
+            for (int i=cachedExecutionCount; i<Executed.Count; i++)
+            {
+                var segment = Executed[i]; var a = ScreenPoint(segment.From); var b = ScreenPoint(segment.To); if (!OnScreen(a,b)) continue;
+                bool selected = SelectedPathId is not null && segment.PathId == SelectedPathId;
+                var color = selected ? Color.DodgerBlue : ShortStitchThreshold > 0 && segment.From.DistanceTo(segment.To) < ShortStitchThreshold ? Color.DarkOrange : ThreadColor(segment.Thread);
+                var inkKey = (color.ToArgb(),selected);
+                if (!inks.TryGetValue(inkKey,out var ink))
+                    inks[inkKey] = ink = (new Pen(color,selected ? 3.2f : 2.2f) { StartCap = LineCap.Round,EndCap = LineCap.Round },new SolidBrush(color));
+                graphics.DrawLine(ink.Pen,a,b);
+                if (scale >= 6) graphics.FillEllipse(ink.Brush,b.X-2.1f,b.Y-2.1f,4.2f,4.2f);
+                RenderedExecutionSegments++;
+            }
+        }
+        finally { foreach (var ink in inks.Values) { ink.Pen.Dispose(); ink.Brush.Dispose(); } }
+        executionKey = key; cachedExecutionCount = Executed.Count;
+    }
+
+    protected override void Dispose(bool disposing)
+    { if (disposing) { planLayer?.Dispose(); executionLayer?.Dispose(); } base.Dispose(disposing); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -135,26 +202,17 @@ internal sealed class StitchCanvas : Control
                 var rgb = RegionArtwork.Threads is null ? region.Style.FillRgb ?? RegionEmbroidery.DefaultFill : ThreadPalette.Color(RegionArtwork,region.Style.FillThread);
                 using var brush = new SolidBrush(Color.FromArgb(region.Style.Fill == false ? 8 : 35, Color.FromArgb(unchecked((int)0xff000000) | rgb)));
                 using var edge = new Pen(region.Id == SelectedRegion ? Color.DodgerBlue : Color.FromArgb(unchecked((int)0xff000000) | (RegionArtwork.Threads is null ? region.Style.OutlineRgb ?? RegionEmbroidery.DefaultOutline : ThreadPalette.Color(RegionArtwork,region.Style.OutlineThread))), region.Id == SelectedRegion ? 3 : 1);
-                g.FillPath(brush, path); g.DrawPath(edge, path);
+                g.FillPath(brush, path); if (region.Rings.Count > 0 && region.Rings[0].Points.Count > 1) g.DrawLines(edge,region.Rings[0].Points.Select(ScreenPoint).ToArray());
             }
+        RenderedPlanSegments = RenderedExecutionSegments = 0;
         if (ShowPlan)
         {
-            foreach (var s in Document.Segments)
-            {
-                if (s.Jump && !ShowJumps) continue;
-                using var pen = new Pen(s.Jump ? Color.FromArgb(140, 148, 148, 138) : Color.FromArgb(70, ThreadColor(s.Thread)), s.Line == ActiveLine ? 2 : 1.1f);
-                if (s.Jump) pen.DashStyle = DashStyle.Dash;
-                g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
-            }
+            EnsurePlanLayer(); g.DrawImageUnscaled(planLayer!,0,0);
+            using var active = new Pen(Color.FromArgb(140,ThreadColor(0)),2);
+            foreach (var segment in Document.SegmentsOnLine(ActiveLine))
+                if (!segment.Jump || ShowJumps) g.DrawLine(active,ScreenPoint(segment.From),ScreenPoint(segment.To));
         }
-        foreach (var s in Executed)
-        {
-            using var pen = new Pen(SelectedPathId is not null && s.PathId == SelectedPathId ? Color.DodgerBlue : s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : ThreadColor(s.Thread), SelectedPathId is not null && s.PathId == SelectedPathId ? 3.2f : 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
-            var p = ScreenPoint(s.To);
-            using var brush = new SolidBrush(pen.Color);
-            g.FillEllipse(brush, p.X - 2.1f, p.Y - 2.1f, 4.2f, 4.2f);
-        }
+        EnsureExecutionLayer(); g.DrawImageUnscaled(executionLayer!,0,0);
         if (SelectedBoundary is { Count: > 1 })
         {
             using var selected = new Pen(Color.DodgerBlue, 3.5f);
