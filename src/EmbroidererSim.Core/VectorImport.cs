@@ -15,9 +15,14 @@ public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadO
 }
 
 public enum ImportAnchor { Center, LowerLeft, DrawingOrigin }
+public enum EmbroideryMode { Outline, Tatami }
+public enum TatamiPattern { Brick, Diagonal, Herringbone, Irregular }
 public sealed record ImportOptions(double Scale = 1, double Rotation = 0, double X = 0, double Y = 0,
     ImportAnchor Anchor = ImportAnchor.Center, bool MirrorX = false, double StitchLength = 2,
-    double Feed = 2000, int Pwm = 740, bool TrimBetween = true, bool JoinEndpoints = true);
+    double Feed = 2000, int Pwm = 740, bool TrimBetween = true, bool JoinEndpoints = true,
+    EmbroideryMode Mode = EmbroideryMode.Outline, TatamiPattern Pattern = TatamiPattern.Brick,
+    double RowSpacing = 0.4, double FillAngle = 45, double MinimumStitch = 0.5,
+    bool Underlay = false, bool OutlineAfter = false, int Seed = 1);
 public sealed record ImportResult(string Gcode, VectorArtwork Artwork, int StitchCount, int ContourCount);
 
 public static class EmbroideryGenerator
@@ -154,6 +159,8 @@ public static class EmbroideryGenerator
         if (transformed.Contours.SelectMany(c => c.Points).Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || Math.Abs(p.X) > 1e6 || Math.Abs(p.Y) > 1e6))
             throw new ArgumentException("Рисунок выходит за допустимый диапазон координат");
         var contours = options.JoinEndpoints ? Join(transformed.Contours) : transformed.Contours;
+        if (options.Mode == EmbroideryMode.Tatami)
+            return TatamiFill.Generate(transformed with { Contours = contours }, options);
         var source = new StringBuilder("(DXF contour embroidery)\nG21G90G94\nM100\nM5\n");
         var stitches = 0; var imported = 0;
         static PointMm Round(PointMm p) => new(Math.Round(p.X, 3), Math.Round(p.Y, 3));

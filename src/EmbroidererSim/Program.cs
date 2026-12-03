@@ -23,6 +23,7 @@ internal static class Program
             var path = args[dxfIndex + 1];
             var artwork = DxfReader.Read(root, path).GetAwaiter().GetResult();
             using var dialog = new DxfImportDialog(root, path, artwork, 500, 860, 740);
+            if (args.Contains("--tatami")) dialog.Shown += (_, _) => dialog.ShowTatamiPreview();
             using var timer = new System.Windows.Forms.Timer { Interval = 1200 };
             timer.Tick += (_, _) =>
             {

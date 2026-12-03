@@ -24,3 +24,7 @@ ELF manual и auto — локальные сборки Embroiderer GRBL 0.4.0 и
 `engine/dxf_reader.py` использует [ezdxf 1.4.5](https://pypi.org/project/ezdxf/) (лицензия MIT) для чтения DXF, раскрытия блоков и аппроксимации кривых. Использованы официальные описания [геометрических путей](https://ezdxf.readthedocs.io/en/stable/path.html), [преобразования сущностей](https://ezdxf.readthedocs.io/en/stable/disassemble.html) и [единиц](https://ezdxf.readthedocs.io/en/stable/concepts/units.html).
 
 `VectorImport.cs` реализует преобразования рисунка, соединение концов, разбиение на стежки и генерацию команд вышивателя. `DxfReader.cs` отвечает за отдельный процесс чтения; `DxfImportDialog.cs` — за параметры и предпросмотр. Примеры DXF созданы для этого проекта.
+
+## Заливка татами
+
+`TatamiFill.cs` — собственная реализация сканирующих рядов по правилу чётности, расстановки проколов, соединений внутри области и обхода границ. Ориентиры терминологии и параметров: [Ink/Stitch Tatami](https://inkstitch.org/docs/stitches/fill-stitch/), [Ink/Stitch Guided Fill](https://inkstitch.org/docs/stitches/guided-fill/), [Hatch Tatami Density](https://hatch.embroideryhelp.net/v3/en/OnlineHelp/Stitches/stitch_basics/Adjust_tatami_fill_density.htm). Код этих проектов не переносился.

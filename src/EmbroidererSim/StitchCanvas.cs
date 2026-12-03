@@ -24,6 +24,8 @@ internal sealed class StitchCanvas : Control
     public event Action<PointMm>? ArtworkDragged;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool MoveArtwork { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public double ShortStitchThreshold { get; set; }
     private double scale = 12;
     private PointF center;
     private Point mouse;
@@ -117,7 +119,7 @@ internal sealed class StitchCanvas : Control
         }
         foreach (var s in Executed)
         {
-            using var pen = new Pen(Threads[s.Thread % Threads.Length], 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var pen = new Pen(s.From.DistanceTo(s.To) < ShortStitchThreshold ? Color.DarkOrange : Threads[s.Thread % Threads.Length], 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(pen, ScreenPoint(s.From), ScreenPoint(s.To));
             var p = ScreenPoint(s.To);
             using var brush = new SolidBrush(pen.Color);

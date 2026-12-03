@@ -48,10 +48,22 @@ Check(preview.Segments.Where(segment => !segment.Jump).All(segment => segment.Fr
 try { EmbroideryGenerator.Generate(artwork, new(StitchLength: 0)); throw new Exception("Accepted zero stitch length"); } catch (ArgumentException) { }
 try { EmbroideryGenerator.Generate(artwork, new(Scale: double.NaN)); throw new Exception("Accepted nonfinite scale"); } catch (ArgumentException) { }
 Console.WriteLine("16 vector import/generation checks passed");
-if (args.Length == 4 && args[0] == "--generate-dxf")
+FillTests.Run();
+if (args.Length == 4 && args[0] is "--generate-dxf" or "--generate-fill-dxf")
 {
     var input = await DxfReader.Read(args[1], args[2]);
-    var converted = EmbroideryGenerator.Generate(input, new(Anchor: ImportAnchor.LowerLeft, StitchLength: 1, Feed: 1000));
+    var options = args[0] == "--generate-fill-dxf"
+        ? new ImportOptions(Mode: EmbroideryMode.Tatami, StitchLength: 3)
+        : new ImportOptions(Anchor: ImportAnchor.LowerLeft, StitchLength: 1, Feed: 1000);
+    var converted = EmbroideryGenerator.Generate(input, options);
     await File.WriteAllTextAsync(args[3], converted.Gcode);
     Console.WriteLine($"DXF pipeline: {converted.ContourCount} contours, {converted.StitchCount} stitches -> {args[3]}");
+}
+
+if (args.Length == 3 && args[0] == "--generate-fill")
+{
+    var input = await DxfReader.Read(args[1], Path.Combine(args[1], "examples", "dxf-mini.dxf"));
+    var result = EmbroideryGenerator.Generate(input, new(Anchor: ImportAnchor.LowerLeft, Mode: EmbroideryMode.Tatami, RowSpacing: .4, FillAngle: 0, StitchLength: .5, MinimumStitch: .1));
+    await File.WriteAllTextAsync(args[2], result.Gcode);
+    Console.WriteLine($"Tatami pipeline: {result.StitchCount} stitches");
 }

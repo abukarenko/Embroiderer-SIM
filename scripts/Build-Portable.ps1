@@ -1,4 +1,4 @@
-param([string]$Python = '', [string]$Version = '0.2.1')
+param([string]$Python = '', [string]$Version = '0.3.0')
 $ErrorActionPreference = 'Stop'
 $simRoot = Split-Path $PSScriptRoot -Parent
 if (!$Python) { $Python = Join-Path $simRoot '.venv/Scripts/python.exe' }

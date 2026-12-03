@@ -49,7 +49,7 @@ def main():
             temporary.replace(memory_file)
             saved_memory = current
     speed = 1.0
-    emit({"type": "ready", "version": "0.2.1", "firmware": "0.4.0", "sha256": machine.firmware_hash})
+    emit({"type": "ready", "version": "0.3.0", "firmware": "0.4.0", "sha256": machine.firmware_hash})
     last, next_state = time.perf_counter(), 0.0
     while True:
         try:

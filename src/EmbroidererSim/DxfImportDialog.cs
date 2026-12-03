@@ -22,12 +22,22 @@ internal sealed class DxfImportDialog : Form
     private readonly NumericUpDown pwm = Number(1, 1000, 740, 0);
     private readonly ComboBox units = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     private readonly ComboBox anchor = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
+    private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
+    private readonly ComboBox pattern = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
+    private readonly NumericUpDown rowSpacing = Number(.1m, 10, .4m, 2);
+    private readonly NumericUpDown fillAngle = Number(-360, 360, 45, 1);
+    private readonly NumericUpDown minimumStitch = Number(0, 20, .5m, 2);
+    private readonly NumericUpDown seed = Number(0, 100000, 1, 0);
+    private readonly CheckBox underlay = new() { Text = "Редкий подстил (90° к заливке)", AutoSize = true };
+    private readonly CheckBox outlineAfter = new() { Text = "Обводка после заливки", AutoSize = true };
+    private readonly TabControl parameterTabs = new() { Dock = DockStyle.Fill };
     private readonly CheckBox mirror = new() { Text = "Отразить по горизонтали", AutoSize = true };
     private readonly CheckBox trim = new() { Text = "Обрезать между контурами", Checked = true, AutoSize = true };
     private readonly CheckBox join = new() { Text = "Соединять общие концы", Checked = true, AutoSize = true };
     private readonly Button generate = new() { Text = "Создать G-code", AutoSize = true, Height = 35, BackColor = Color.FromArgb(216, 237, 220) };
     private readonly System.Windows.Forms.Timer debounce = new() { Interval = 160 };
-    private bool updating, busy, fitted;
+    private bool updating, busy, fitted, previewing;
+    private int previewRevision;
     public ImportResult? Result { get; private set; }
     private string UnitsChoice => new[] { "auto", "mm", "cm", "in", "m" }[units.SelectedIndex];
 
@@ -38,7 +48,7 @@ internal sealed class DxfImportDialog : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.file = file; this.artwork = artwork; this.neutral = neutral; this.maximum = maximum;
-        Text = "Импорт DXF · контурная вышивка"; Size = new Size(1160, 810); MinimumSize = new Size(1050, 730);
+        Text = "Импорт DXF · контуры и заливка"; Size = new Size(1160, 810); MinimumSize = new Size(1050, 730);
         StartPosition = FormStartPosition.CenterParent; Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
         var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(12), RowCount = 1 };
@@ -59,11 +69,35 @@ internal sealed class DxfImportDialog : Form
         }
         units.Items.AddRange(["Из файла DXF", "Миллиметры", "Сантиметры", "Дюймы", "Метры"]); units.SelectedIndex = 0;
         anchor.Items.AddRange(["Центр рисунка", "Нижний левый угол", "Ноль чертежа DXF"]); anchor.SelectedIndex = 0;
+        mode.Items.AddRange(["Только контуры", "Заливка татами"]); mode.SelectedIndex = 0;
+        pattern.Items.AddRange(["Кирпичик", "Диагональ", "Ёлочка", "Нерегулярный"]); pattern.SelectedIndex = 0;
+        Row("Режим вышивки", mode);
         pwm.Value = Math.Clamp(defaultPwm, 1, 1000);
         Row("Единицы DXF", units); Row("Масштаб, %", percent); Row("Ширина, мм", width); Row("Высота, мм", height);
         Row("Поворот, °", angle); Check(mirror); Row("Привязка X/Y", anchor); Row("Положение X, мм", x); Row("Положение Y, мм", y);
-        Row("Стежок, мм", stitch); Row("Подача, мм/мин", feed); Row("PWM, промилле", pwm); Check(join); Check(trim);
-        left.Controls.Add(table); left.Controls.Add(sourceInfo); content.Controls.Add(left, 0, 0);
+        Row("Макс. стежок, мм", stitch); Row("Подача, мм/мин", feed); Row("PWM, промилле", pwm); Check(join); Check(trim);
+        var basicPage = new TabPage("Рисунок") { AutoScroll = true, BackColor = Color.White };
+        var fillPage = new TabPage("Заливка") { AutoScroll = true, BackColor = Color.White };
+        basicPage.Controls.Add(table);
+        var fillTable = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(10) };
+        fillTable.ColumnStyles.Add(new(SizeType.Absolute, 144)); fillTable.ColumnStyles.Add(new(SizeType.Absolute, 158));
+        void FillRow(string label, Control control)
+        {
+            var index = fillTable.RowCount++;
+            fillTable.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(0, 7, 0, 8) }, 0, index);
+            control.Margin = new Padding(0, 3, 0, 3); fillTable.Controls.Add(control, 1, index);
+        }
+        FillRow("Паттерн", pattern); FillRow("Шаг рядов, мм", rowSpacing); FillRow("Угол заливки, °", fillAngle);
+        FillRow("Желаемый мин., мм", minimumStitch); FillRow("Seed паттерна", seed);
+        FillRow("", underlay); FillRow("", outlineAfter);
+        fillTable.SetColumnSpan(underlay, 2); fillTable.SetColumnSpan(outlineAfter, 2);
+        foreach (var label in fillTable.Controls.OfType<Label>().Where(c => fillTable.GetRow(c) is 5 or 6).ToArray()) fillTable.Controls.Remove(label);
+        fillTable.Controls.Remove(underlay); fillTable.Controls.Remove(outlineAfter);
+        fillTable.Controls.Add(underlay, 0, 5); fillTable.Controls.Add(outlineAfter, 0, 6);
+        var help = new Label { AutoSize = true, MaximumSize = new Size(290, 0), Margin = new Padding(0, 15, 0, 0), Text = "Ряды идут змейкой. Вложенные контуры — отверстия, независимо от слоя.\n\nОранжевые стежки короче желаемого минимума. Максимум задаётся на вкладке «Рисунок» и проверяется после округления.\n\nПодстил: шаг рядов ×3, направление +90°. Обводка и открытые линии вышиваются после заливки.\n\nОбрезки выполняются между отдельными участками, а не между рядами." };
+        fillTable.Controls.Add(help, 0, 7); fillTable.SetColumnSpan(help, 2);
+        fillPage.Controls.Add(fillTable); parameterTabs.TabPages.Add(basicPage); parameterTabs.TabPages.Add(fillPage);
+        left.Controls.Add(parameterTabs); left.Controls.Add(sourceInfo); content.Controls.Add(left, 0, 0);
         var right = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         right.Controls.Add(preview); right.Controls.Add(notes); right.Controls.Add(summary); content.Controls.Add(right, 1, 0);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 53, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8), BackColor = Color.White };
@@ -80,8 +114,17 @@ internal sealed class DxfImportDialog : Form
         percent.ValueChanged += (_, _) => { if (!updating) { UpdateDimensions(); QueuePreview(); } };
         width.ValueChanged += (_, _) => SetDimension(width, artwork.Width);
         height.ValueChanged += (_, _) => SetDimension(height, artwork.Height);
-        foreach (var number in new[] { x, y, angle, stitch, feed, pwm }) number.ValueChanged += (_, _) => QueuePreview();
-        foreach (var check in new[] { mirror, trim, join }) check.CheckedChanged += (_, _) => QueuePreview();
+        foreach (var number in new[] { x, y, angle, stitch, feed, pwm, rowSpacing, fillAngle, minimumStitch, seed }) number.ValueChanged += (_, _) => QueuePreview();
+        foreach (var check in new[] { mirror, trim, join, underlay, outlineAfter }) check.CheckedChanged += (_, _) => QueuePreview();
+        mode.SelectedIndexChanged += (_, _) =>
+        {
+            var filling = mode.SelectedIndex == 1;
+            fillPage.Enabled = filling;
+            if (filling) { if (stitch.Value == 2) stitch.Value = 3; parameterTabs.SelectedTab = fillPage; }
+            QueuePreview();
+        };
+        pattern.SelectedIndexChanged += (_, _) => { seed.Enabled = pattern.SelectedIndex == 3; QueuePreview(); };
+        seed.Enabled = false; fillPage.Enabled = false;
         anchor.SelectedIndexChanged += (_, _) => QueuePreview();
         units.SelectedIndexChanged += async (_, _) => await Reload();
         preview.ArtworkDragged += delta =>
@@ -95,8 +138,15 @@ internal sealed class DxfImportDialog : Form
         UpdateDimensions(); Shown += (_, _) => UpdatePreview();
     }
 
+    internal void ShowTatamiPreview()
+    {
+        mode.SelectedIndex = 1; UpdatePreview();
+    }
+
     private ImportOptions Options() => new((double)percent.Value / 100, (double)angle.Value, (double)x.Value, (double)y.Value,
-        (ImportAnchor)anchor.SelectedIndex, mirror.Checked, (double)stitch.Value, (double)feed.Value, (int)pwm.Value, trim.Checked, join.Checked);
+        (ImportAnchor)anchor.SelectedIndex, mirror.Checked, (double)stitch.Value, (double)feed.Value, (int)pwm.Value, trim.Checked, join.Checked,
+        (EmbroideryMode)mode.SelectedIndex, (TatamiPattern)pattern.SelectedIndex, (double)rowSpacing.Value,
+        (double)fillAngle.Value, (double)minimumStitch.Value, underlay.Checked, outlineAfter.Checked, (int)seed.Value);
 
     private void SetDimension(NumericUpDown field, double original)
     {
@@ -116,31 +166,44 @@ internal sealed class DxfImportDialog : Form
         updating = false;
     }
 
-    private void QueuePreview() { if (!updating && !busy) { debounce.Stop(); debounce.Start(); } }
-    private void UpdatePreview()
+    private void QueuePreview() { if (!updating && !busy) { previewRevision++; debounce.Stop(); debounce.Start(); } }
+    private async void UpdatePreview()
     {
+        if (IsDisposed || busy) return;
+        if (previewing) { debounce.Start(); return; }
+        previewing = true; generate.Enabled = false;
+        var revision = previewRevision;
         try
         {
             if ((int)pwm.Value <= neutral || (int)pwm.Value > maximum) throw new ArgumentException($"PWM должен быть выше {neutral} и не выше {maximum}, согласно профилю прошивки");
-            var result = EmbroideryGenerator.Generate(artwork, Options());
+            var options = Options(); var input = artwork;
+            summary.Text = "Построение стежков…";
+            var result = await Task.Run(() => EmbroideryGenerator.Generate(input, options));
+            if (IsDisposed || revision != previewRevision) return;
             var plan = DesignDocument.Parse(result.Gcode);
+            preview.ShortStitchThreshold = mode.SelectedIndex == 1 ? (double)minimumStitch.Value : 0;
             preview.SetDocument(plan, fit: !fitted);
             preview.Executed.AddRange(plan.Segments.Where(segment => !segment.Jump));
             fitted = true;
             var bounds = result.Artwork;
             var outside = bounds.MinX < -100 || bounds.MaxX > 100 || bounds.MinY < -100 || bounds.MaxY > 100;
-            summary.Text = $"{result.StitchCount:N0} стежков · {result.ContourCount} контуров · {bounds.Width:F2} × {bounds.Height:F2} мм\nX {bounds.MinX:F2}…{bounds.MaxX:F2}   Y {bounds.MinY:F2}…{bounds.MaxY:F2}" + (outside ? " · за рамкой 200 × 200 мм" : "");
+            summary.Text = $"{result.StitchCount:N0} стежков · участков: {result.ContourCount} · {bounds.Width:F2} × {bounds.Height:F2} мм\nX {bounds.MinX:F2}…{bounds.MaxX:F2}   Y {bounds.MinY:F2}…{bounds.MaxY:F2}" + (outside ? " · за рамкой 200 × 200 мм" : "");
             summary.ForeColor = outside ? Color.Sienna : Color.FromArgb(42, 101, 80);
-            notes.Text = "Контурная вышивка, без заливки. Размеры сохраняют пропорции.\r\n" + string.Join("\r\n", artwork.Warnings);
+            notes.Text = (mode.SelectedIndex == 1 ? "Татами: максимум стежка соблюдается; короткие стежки выделены оранжевым.\r\n" : "Контурная вышивка. Размеры сохраняют пропорции.\r\n") + string.Join("\r\n", result.Artwork.Warnings);
             generate.Enabled = true;
         }
-        catch (ArgumentException ex) { summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; generate.Enabled = false; }
+        catch (ArgumentException ex) { if (IsDisposed || revision != previewRevision) return; preview.SetDocument(DesignDocument.Parse(""), fit: false); notes.Text = "Исправьте параметры или геометрию. Предыдущий план скрыт."; summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; generate.Enabled = false; }
+        finally
+        {
+            previewing = false;
+            if (!IsDisposed && revision != previewRevision && !busy) { debounce.Stop(); debounce.Start(); }
+        }
     }
 
     private async Task Reload()
     {
         if (busy) return;
-        busy = true; units.Enabled = generate.Enabled = false; summary.Text = "Чтение единиц DXF…";
+        previewRevision++; busy = true; units.Enabled = generate.Enabled = false; summary.Text = "Чтение единиц DXF…";
         try { var loaded = await DxfReader.Read(root, file, UnitsChoice); if (IsDisposed) return; artwork = loaded; fitted = false; UpdateDimensions(); }
         catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { MessageBox.Show(this, ex.Message, "Импорт DXF", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         finally { busy = false; if (!IsDisposed) { units.Enabled = true; UpdatePreview(); } }
@@ -149,17 +212,18 @@ internal sealed class DxfImportDialog : Form
     private async Task Generate()
     {
         if (busy) return;
-        debounce.Stop(); busy = true; generate.Enabled = false; summary.Text = "Преобразование DXF в G-code…";
+        debounce.Stop(); busy = true; parameterTabs.Enabled = false; generate.Enabled = false; summary.Text = "Преобразование DXF в G-code…";
         try
         {
             var options = Options();
             var precise = await DxfReader.Read(root, file, UnitsChoice, Math.Clamp(0.01 / options.Scale, 0.000001, 1));
             if (IsDisposed) return;
-            Result = EmbroideryGenerator.Generate(precise, options);
+            Result = await Task.Run(() => EmbroideryGenerator.Generate(precise, options));
+            if (IsDisposed) return;
             DialogResult = DialogResult.OK; Close();
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or System.Text.Json.JsonException)
         { if (!IsDisposed) { summary.Text = ex.Message; summary.ForeColor = Color.Firebrick; } }
-        finally { busy = false; if (!IsDisposed) generate.Enabled = true; }
+        finally { busy = false; if (!IsDisposed) { parameterTabs.Enabled = true; UpdatePreview(); } }
     }
 }
