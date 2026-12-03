@@ -7,6 +7,7 @@ internal sealed class DxfImportDialog : Form
     private readonly string root, file;
     private VectorArtwork artwork;
     private VectorArtwork? beforeRepair, selectable;
+    private readonly ContextMenuStrip regionMenu = new();
     private readonly ListBox regionList = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     private sealed record RegionChoice(int Id, string Label) { public override string ToString() => Label; }
     private readonly Button repair = new() { Text = "Исправить", AutoSize = true, Height = 35 };
@@ -309,7 +310,9 @@ internal sealed class DxfImportDialog : Form
     {
         if (busy || selectable?.Regions is null) return;
         var region = selectable.Regions.First(r => r.Id == id);
-        var menu = new ContextMenuStrip();
+        var menu = regionMenu;
+        foreach (ToolStripItem old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
+        menu.Items.Clear();
         menu.Items.Add($"Область {id}").Enabled = false;
         void Apply(RegionStyle style) => ApplyRegionStyle(id, style);
         menu.Items.Add("Цвет и параметры…", null, (_, _) => EditProperties(id));
@@ -334,7 +337,13 @@ internal sealed class DxfImportDialog : Form
         menu.Items.Add(patterns); menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Без заливки", null, (_, _) => Apply(region.Style with { Fill = false }));
         menu.Items.Add("Сбросить к общим параметрам", null, (_, _) => Apply(new()));
-        menu.Closed += (_, _) => menu.Dispose(); menu.Show(preview, location);
+        menu.Show(preview, location);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) regionMenu.Dispose();
+        base.Dispose(disposing);
     }
 
     private async Task Reload()
