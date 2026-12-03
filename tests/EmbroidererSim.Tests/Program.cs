@@ -74,3 +74,24 @@ if (args.Length == 3 && args[0] == "--generate-fill")
     await File.WriteAllTextAsync(args[2], result.Gcode);
     Console.WriteLine($"Tatami pipeline: {result.StitchCount} stitches");
 }
+
+if (args.Length == 2 && args[0] == "--test-session")
+{
+    using var session = new FirmwareSession();
+    var readySignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var endSignal = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    session.Message += message => { if (message.GetProperty("type").GetString() == "ready") readySignal.TrySetResult(); };
+    session.Ended += code => endSignal.TrySetResult(code);
+    session.Start(args[1], "invalid-variant");
+    Check(await endSignal.Task.WaitAsync(TimeSpan.FromSeconds(10)) != 0, "Failed worker reports exit");
+    Check(!session.IsConnected, "Failed worker disconnects");
+    session.Restart(args[1], "manual");
+    await readySignal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    Check(session.IsConnected, "Restart after failure");
+    readySignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    session.Restart(args[1], "auto");
+    await readySignal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    Check(session.IsConnected, "Restart replaces a live worker");
+    await session.Send(new { op = "quit" });
+    Console.WriteLine("4 firmware session recovery checks passed");
+}

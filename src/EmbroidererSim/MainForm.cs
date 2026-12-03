@@ -30,7 +30,7 @@ internal sealed class MainForm : Form
     private readonly Button hardwareButton = new() { Text = "Пауза / Пуск · IN3", Font = new Font("Segoe UI", 9), Height = 34, Dock = DockStyle.Top, FlatStyle = FlatStyle.Flat };
     private readonly ToolStripButton run, pause, step, reset, importDxf;
     private readonly Button applySettings = new() { Text = "Записать настройки в симулятор", Height = 34, Dock = DockStyle.Bottom, FlatStyle = FlatStyle.Flat };
-    private bool ready, started, loadingSettings, settingsDirty, closing, settingsApplying, settingsReadPending;
+    private bool engineFailed, ready, started, loadingSettings, settingsDirty, closing, settingsApplying, settingsReadPending;
     private readonly Label settingsMessage = new() { Dock = DockStyle.Top, Height = 65, ForeColor = Color.FromArgb(99, 121, 111), Text = "Параметры из настоящего $$; запись после завершения файла или сброса. Изменения сохраняются в виртуальной EEPROM." };
     private readonly Label settingHelp = new() { Dock = DockStyle.Bottom, Height = 54, ForeColor = Color.FromArgb(99, 121, 111) };
     private readonly Label simulationInfo = new() { AutoSize = true, MaximumSize = new Size(420, 0) };
@@ -49,7 +49,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.3.2 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.3.3 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -135,8 +135,17 @@ internal sealed class MainForm : Form
         var statusBar = new StatusStrip { Dock = DockStyle.Fill, SizingGrip = false, BackColor = Color.FromArgb(230, 237, 229), Font = new Font("Segoe UI", 9) };
         statusBar.Items.Add(footer); statusBar.Items.Add(pointer); statusBar.Items.Add(progress); layout.Controls.Add(statusBar, 0, 3);
 
-        session.Message += message => Post(() => Receive(message));
+        session.Message += message =>
+        {
+            var generation = session.Generation;
+            Post(() => { if (session.Generation == generation) Receive(message); });
+        };
         session.Diagnostic += message => Post(() => Log(message));
+        session.Ended += exitCode =>
+        {
+            var generation = session.Generation;
+            Post(() => { if (session.Generation == generation) EngineFailure($"Процесс симуляции завершён, код {exitCode}."); });
+        };
         variant.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(Reset); };
         speed.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "speed", value = SimulationSpeed })); };
         needleMode.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] })); };
@@ -303,6 +312,14 @@ internal sealed class MainForm : Form
     private async Task Reset()
     {
         settingsApplying = false; started = false; latest = null; previousLine = -2; canvas.Executed.Clear(); canvas.Cuts.Clear(); canvas.Position = new(); canvas.Invalidate();
+        if (engineFailed || !session.IsConnected)
+        {
+            ready = false; engineFailed = false; state.Text = "Перезапуск…";
+            session.Restart(root, variant.Text);
+            UpdateButtons();
+            return;
+        }
+        engineFailed = false;
         await Send(new { op = "reset", variant = variant.Text });
         await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
         await Send(new { op = "rpm", value = (double)maxRpm.Value });
@@ -331,16 +348,18 @@ internal sealed class MainForm : Form
         switch (type)
         {
             case "ready":
-                ready = true; Log("ARM-симулятор готов · прошивка 0.4.0");
+                engineFailed = false; ready = true; Log("ARM-симулятор готов · прошивка 0.4.0");
                 _ = Guard(async () =>
                 {
                     await Send(new { op = "speed", value = SimulationSpeed });
+                    await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
                     await Send(new { op = "rpm", value = (double)maxRpm.Value });
                     await Send(new { op = "load", text = document.Source });
                     if (capturePath is not null) { if (!arguments.Contains("--capture-grbl")) await Run(); captureTimer.Start(); }
                 });
                 UpdateButtons(); break;
             case "state":
+                if (engineFailed) break;
                 latest = message; UpdateState(message); break;
             case "stitch":
                 canvas.Executed.Add(new(new(message.GetProperty("x0").GetDouble(), message.GetProperty("y0").GetDouble()),
@@ -362,8 +381,24 @@ internal sealed class MainForm : Form
                 settingsMessage.Text = success ? "Изменения подтверждены прошивкой и сохранены. Считаны новые $$." : "Запись остановлена: " + message.GetProperty("error").GetString() + "\nРанее подтверждённые параметры уже применены; смотрите «Сейчас».";
                 UpdateButtons(); break;
             case "error": settingsApplying = false; settingsMessage.Text = message.GetProperty("text").GetString(); UpdateButtons(); Log("Ошибка: " + message.GetProperty("text").GetString()); footer.Text = message.GetProperty("text").GetString(); break;
-            case "fatal": ready = false; state.Text = "Ошибка запуска"; Log(message.GetProperty("text").GetString() ?? "Ошибка"); UpdateButtons(); break;
+            case "fatal": EngineFailure(message.GetProperty("text").GetString() ?? "Ошибка"); break;
         }
+    }
+
+    private void EngineFailure(string text)
+    {
+        engineFailed = true; ready = false; settingsApplying = false;
+        state.Text = "Ошибка симуляции";
+        footer.Text = "Эмулятор остановлен. Нажмите «Сброс» для перезапуска с начала.";
+        Log(text);
+        try
+        {
+            var folder = Path.Combine(root, "data"); Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "recovery.ngc"), code.Text);
+            File.WriteAllText(Path.Combine(folder, "last-error.log"), journal.Text);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log("Не удалось сохранить диагностику: " + ex.Message); }
+        UpdateButtons();
     }
 
     private void UpdateState(JsonElement s)
@@ -405,10 +440,10 @@ internal sealed class MainForm : Form
 
     private void UpdateButtons()
     {
-        var isRunning = latest?.GetProperty("running").GetBoolean() ?? false;
+        var isRunning = ready && (latest?.GetProperty("running").GetBoolean() ?? false);
         var onHold = latest?.GetProperty("state").GetInt32() == 16;
         run.Enabled = ready && !settingsApplying && (!isRunning || onHold); run.Text = onHold ? "▶  Продолжить" : "▶  Пуск";
-        pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && !settingsApplying && (!isRunning || onHold); reset.Enabled = ready && !settingsApplying;
+        pause.Enabled = ready && isRunning && !onHold; step.Enabled = ready && !settingsApplying && (!isRunning || onHold); reset.Enabled = (ready || engineFailed) && !settingsApplying;
         variant.Enabled = !isRunning && !settingsApplying; importDxf.Enabled = ready && !isRunning && !settingsApplying; hardwareButton.Enabled = ready;
         code.ReadOnly = started && isRunning;
         applySettings.Enabled = ready && !settingsApplying && !isRunning && !(latest?.GetProperty("motor").GetBoolean() ?? false) && !onHold && latest?.GetProperty("state").GetInt32() == 0;

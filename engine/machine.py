@@ -25,6 +25,7 @@ class FirmwareMachine:
     def __init__(self, root: Path, variant="manual", eeprom=None, native=True):
         self.native = None
         self.closed = False
+        self.cache_deadline = 1_000_000.0
         self.root, self.variant = Path(root), variant
         self.elf_path = self.root / "firmware" / variant / "Embroiderer.elf"
         self.firmware_hash = hashlib.sha256(self.elf_path.read_bytes()).hexdigest()
@@ -309,6 +310,19 @@ class FirmwareMachine:
 
     def advance(self, milliseconds):
         if self.closed: raise RuntimeError("Симулятор закрыт")
+        # Clear translated host code only between emulation calls. Repeated IRQ
+        # context switches otherwise grow Unicorn's translation cache until its
+        # Windows JIT writer faults. CPU/RAM/timers and virtual time are retained.
+        remaining = milliseconds
+        while remaining > 0:
+            amount = min(remaining, max(0.001, (self.cache_deadline - self.now) / 1000))
+            self._advance_slice(amount)
+            remaining -= amount
+            if self.now >= self.cache_deadline:
+                self.uc.ctl_flush_tb()
+                self.cache_deadline = self.now + 1_000_000.0
+
+    def _advance_slice(self, milliseconds):
         if self.native:
             self.native.advance(self, milliseconds)
             return

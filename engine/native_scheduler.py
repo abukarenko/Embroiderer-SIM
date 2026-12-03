@@ -51,7 +51,10 @@ class NativeScheduler:
     def advance(self, machine, milliseconds):
         self.state.rpm=machine.max_rpm
         self.state.mode={'auto':0,'up':1,'down':2}[machine.needle_mode]
+        self.uc._hook_exception = None
         error=self.dll.sim_advance(self.handle,milliseconds)
+        if self.uc._hook_exception is not None:
+            raise self.uc._hook_exception
         machine.needle_phase=self.state.phase;machine.needle_down=bool(self.state.down)
         machine.needle_cycles=self.state.cycles;machine.stitches=self.state.stitches
         machine.trim_count=self.state.trims;machine.trim_on=bool(self.state.trim_on)
