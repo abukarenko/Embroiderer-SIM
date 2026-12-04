@@ -1,7 +1,12 @@
-﻿namespace EmbroidererSim.Core;
+namespace EmbroidererSim.Core;
 
 public sealed record EmbroideryTrajectory(string Id, int RegionId, bool Fill, string Name,
-    IReadOnlyList<PointMm> Points, int Rgb, bool Enabled, int ThreadNumber = 0);
+    IReadOnlyList<PointMm> Points, int Rgb, bool Enabled, int ThreadNumber = 0)
+{
+    public int Number { get; init; }
+    public double LineWidth { get; init; }
+    public double ZigzagDensity { get; init; } = 1.25;
+}
 
 public static class TrajectoryPlanner
 {
@@ -54,9 +59,9 @@ public static class TrajectoryPlanner
                     if (step != n - 1 && groups[i] == groups[(i + 1) % n]) continue;
                     string id = $"R{region.Id}:O{++part}";
                     int number = artwork.TrajectoryThreads?.TryGetValue(id,out var assigned) == true ? assigned : region.Style.OutlineThread ?? 0;
-                    result.Add(new(id, region.Id, false, $"Контур {part}", chain.ToArray(),
+                    result.Add(new(id, region.Id, false, $"Обводка {part}", chain.ToArray(),
                         ThreadPalette.Color(artwork, number),
-                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), number));
+                        Enabled(id, region.Style.Outline ?? (options.Mode == EmbroideryMode.Outline || options.OutlineAfter)), number) { LineWidth = artwork.TrajectoryWidths?.GetValueOrDefault(id) ?? 0, ZigzagDensity = artwork.TrajectoryDensities?.GetValueOrDefault(id,1.25) ?? 1.25 });
                     chain = [points[(i + 1) % n]];
                 }
             }
@@ -65,16 +70,16 @@ public static class TrajectoryPlanner
         foreach (var line in artwork.Contours.Where(c => !c.Closed))
         {
             string id = $"L{++openIndex}";
-            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, ThreadPalette.Color(artwork, line.OutlineThread), Enabled(id, true), line.OutlineThread ?? 0));
+            result.Add(new(id, 0, false, $"Линия {openIndex}", line.Points, ThreadPalette.Color(artwork, line.OutlineThread), Enabled(id, true), line.OutlineThread ?? 0) { LineWidth = line.LineWidth, ZigzagDensity = line.ZigzagDensity });
         }
-        return result;
+        return result.Select((path, index) => path with { Number = index + 1 }).ToArray();
     }
 
     public static VectorArtwork RemoveDuplicateOutlines(VectorArtwork artwork, ImportOptions options, out int removed)
     {
         var settings = artwork.TrajectoryEnabled?.ToDictionary(p => p.Key, p => p.Value) ?? [];
         var seen = new HashSet<Edge>(); removed = 0;
-        foreach (var path in Build(artwork, options).Where(p => !p.Fill && p.Enabled))
+        foreach (var path in Build(artwork, options).Where(p => !p.Fill && p.RegionId > 0 && p.Enabled))
         {
             var edges = path.Points.Zip(path.Points.Skip(1), Key).Where(e => e.A != e.B).ToArray();
             if (edges.Length > 0 && edges.All(seen.Contains)) { settings[path.Id] = false; removed++; }

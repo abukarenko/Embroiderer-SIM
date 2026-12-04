@@ -50,7 +50,10 @@ def main():
             temporary.replace(memory_file)
             saved_memory = current
     speed = 1.0
-    emit({"type": "ready", "version": "0.4.6", "firmware": "0.4.0", "sha256": machine.firmware_hash})
+    auto_operator = False
+    operator_paused = False
+    handled_hold = None
+    emit({"type": "ready", "version": "0.4.16", "firmware": "0.4.0", "sha256": machine.firmware_hash})
     last, next_state = time.perf_counter(), 0.0
     credit = 0.0
     rate_wall, rate_sim, actual_rate = last, machine.now, 0.0
@@ -65,15 +68,22 @@ def main():
                     return
                 if op == "load":
                     machine.load(item["text"])
+                    handled_hold = None
                     emit({"type": "loaded", "lines": len(machine.lines)})
                 elif op == "start":
+                    operator_paused = False
                     machine.start()
                 elif op == "step":
+                    operator_paused = True
                     machine.start(step=True)
                 elif op == "pause":
+                    operator_paused = True
                     machine.realtime("!")
                 elif op == "resume":
+                    operator_paused = False
                     machine.realtime("~")
+                elif op == "auto_operator":
+                    auto_operator = bool(item["enabled"])
                 elif op == "command":
                     machine.command(item["text"])
                     if item["text"].strip().startswith("$") and "=" in item["text"]:
@@ -101,6 +111,7 @@ def main():
                     if not math.isfinite(value): raise ValueError("Некорректная скорость модели")
                     machine.max_rpm = max(120, min(6000, value))
                 elif op == "button":
+                    if item["pressed"]: operator_paused = machine.byte("sys") != 16
                     value = machine.get32(machine.GPIOB + 8)
                     machine.put32(machine.GPIOB + 8, value & ~(1 << 14) if item["pressed"] else value | (1 << 14))
                 elif op == "reset":
@@ -110,6 +121,8 @@ def main():
                     machine.close()
                     machine = FirmwareMachine(args.root, variant, memory)
                     machine.max_rpm, machine.needle_mode = old_rpm, old_needle
+                    operator_paused = False
+                    handled_hold = None
                     credit = 0
                     rate_wall, rate_sim, actual_rate = time.perf_counter(), machine.now, 0.0
                     emit({"type": "reset", "variant": variant})
@@ -131,6 +144,16 @@ def main():
             machine.advance(amount)
             credit -= amount
             if time.perf_counter() >= work_deadline: break
+        hold = machine.byte("sys") == 16
+        tail = bool(machine.byte("embroidery_tail_pause"))
+        key = (machine.current_line, machine.color, tail)
+        if not hold: handled_hold = None
+        if (auto_operator and not operator_paused and machine.running and not machine.failed
+                and hold and not machine.byte("embroidery_motor_enabled")
+                and (tail or machine.thread_change_pending) and key != handled_hold):
+            handled_hold = key
+            emit({"type": "serial", "text": "Автооператор: " + ("хвостик обрезан" if tail else "нить заменена") + "; продолжение", "line": machine.current_line})
+            machine.realtime("~")
         for event in machine.drain_events():
             emit(event)
         now = time.perf_counter()

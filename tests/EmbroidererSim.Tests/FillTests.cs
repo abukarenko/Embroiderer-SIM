@@ -1,4 +1,4 @@
-﻿using EmbroidererSim.Core;
+using EmbroidererSim.Core;
 
 internal static class FillTests
 {
@@ -52,7 +52,28 @@ internal static class FillTests
         Check(basic.ContourCount==1 && !basic.Gcode.Contains("M8"),"rectangle connects rows without trims");
         Coverage(basic,[box],3);
         var hole=Box(4,2,4,4);
-        Coverage(Fill([box,hole]),[box,hole],3);
+        var blocked = Fill([box,hole]);
+        Coverage(blocked,[box,hole],3);
+        Check(blocked.ContourCount == 4, "hole separates lower, left, right and upper fill blocks");
+        var blockStitches = Stitches(blocked);
+        double horizontal = blockStitches.Where(s => Math.Abs(s.From.Y-s.To.Y)<1e-6).Sum(s => s.From.DistanceTo(s.To));
+        Check(Math.Abs(horizontal-200)<.01, "each scan interval sewn exactly once, no lost or duplicated rows");
+        double holeTravel = blockStitches.Where(s => BoundaryDistance(s.From,hole)<.002 && BoundaryDistance(s.To,hole)<.002).Sum(s => s.From.DistanceTo(s.To));
+        Check(holeTravel <= 16, "hole boundary is not retraced for every row");
+        Check(blocked.Gcode.Split('\n').Count(l => l.Trim()=="M8") == 3, "trim only between fill blocks");
+        var dense = Fill([box,hole],Options() with {RowSpacing=.1});
+        Check(dense.ContourCount == 4, "block count does not grow with row density");
+        var circle = Ring(Enumerable.Range(0,97).Select(i => new PointMm(6+2*Math.Cos(i*2*Math.PI/96),4+2*Math.Sin(i*2*Math.PI/96))).ToArray());
+        foreach (var angle in new[] {0d,37d,90d,135d})
+        {
+            var roundHole = Fill([box,circle],Options(angle));
+            Coverage(roundHole,[box,circle],3);
+            Check(roundHole.ContourCount <= 6, "round hole uses blocks, not a jump or boundary loop per row");
+        }
+        var secondHole = Box(8,2,2,4);
+        var multiple = Fill([box,Box(2,2,2,4),secondHole]);
+        Coverage(multiple,[box,Box(2,2,2,4),secondHole],3);
+        Check(multiple.ContourCount == 5,"two holes produce three independent middle blocks");
         Coverage(Fill([box,hole],Options(37)),[box,hole],3);
         var island=Box(5,3,2,2);
         Coverage(Fill([box,hole,island]),[box,hole,island],3);

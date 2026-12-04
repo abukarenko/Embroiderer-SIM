@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 
 namespace EmbroidererSim.Core;
 
@@ -14,7 +14,7 @@ public static class RegionEmbroidery
         var output = new StringBuilder("(DXF regions embroidery)\nG21G90G94\nM100\nM5\n");
         var warnings = artwork.Warnings.ToList();
         int? activeThread = null; int stitches = 0, sections = 0;
-        void Append(ImportResult result, int rgb, int threadNumber, string label, string pathId, bool continuous = false)
+        void Append(ImportResult result, int rgb, int threadNumber, string label, string pathId, int trajectoryNumber, bool continuous = false)
         {
             if (activeThread != threadNumber)
             {
@@ -23,6 +23,7 @@ public static class RegionEmbroidery
                 output.AppendLine($"(THREAD #{rgb & 0xffffff:X6})");
             }
             else if (sections > 0 && !continuous) output.AppendLine("M8");
+            output.AppendLine($"(TRAJECTORY {trajectoryNumber})");
             activeThread = threadNumber; output.AppendLine($"(PATH {pathId})"); output.AppendLine($"({label})");
             foreach (var line in result.Gcode.Replace("\r", "").Split('\n'))
                 if (line.Length > 0 && line is not ("M30" or "M100" or "M5" or "G21G90G94") &&
@@ -39,11 +40,11 @@ public static class RegionEmbroidery
         {
             if (trajectory.RegionId == 0)
             {
-                Append(EmbroideryGenerator.Generate(artwork with { Contours = [new(trajectory.Points,"Линия",false)], Regions = null, Warnings = [] },
-                    identity with { Mode = EmbroideryMode.Outline }), trajectory.Rgb, trajectory.ThreadNumber, "Open lines", trajectory.Id);
+                Append(EmbroideryGenerator.Generate(artwork with { Contours = [new(trajectory.Points,"Линия",false, LineWidth: trajectory.LineWidth, ZigzagDensity: trajectory.ZigzagDensity)], Regions = null, Warnings = [] },
+                    identity with { Mode = EmbroideryMode.Outline }), trajectory.Rgb, trajectory.ThreadNumber, "Open lines", trajectory.Id, trajectory.Number);
                 previous = trajectory; continue;
             }
-            bool continuous = !trajectory.Fill && previous is { Fill: false } && previous.RegionId == trajectory.RegionId &&
+            bool continuous = !trajectory.Fill && trajectory.LineWidth == 0 && previous is { Fill: false, LineWidth: 0 } && previous.RegionId == trajectory.RegionId &&
                 previous.ThreadNumber == trajectory.ThreadNumber && previous.Points[^1].DistanceTo(trajectory.Points[0]) < .000001;
             var region = regions[trajectory.RegionId];
             var style = region.Style;
@@ -51,13 +52,13 @@ public static class RegionEmbroidery
                 FillAngle = style.Angle ?? options.FillAngle, RowSpacing = style.Spacing ?? options.RowSpacing, OutlineAfter = false };
             var local = artwork with { Contours = region.Rings, Regions = null, Warnings = [] };
             if (trajectory.Fill)
-                Append(TatamiFill.Generate(local, settings), trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} fill", trajectory.Id);
+                Append(TatamiFill.Generate(local, settings), trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} fill", trajectory.Id, trajectory.Number);
             else
             {
                 if (trajectory.Points.Select(p => new PointMm(Math.Round(p.X,3),Math.Round(p.Y,3))).Distinct().Count() < 2)
                 { warnings.Add($"Обводка {trajectory.Id} меньше точности G-code (0,001 мм), пропущена."); continue; }
-                Append(EmbroideryGenerator.Generate(local with { Contours = [new(trajectory.Points, "Обводка", false)] }, settings with { Mode = EmbroideryMode.Outline }),
-                    trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} outline", trajectory.Id, continuous);
+                Append(EmbroideryGenerator.Generate(local with { Contours = [new(trajectory.Points, "Обводка", false, LineWidth: trajectory.LineWidth, ZigzagDensity: trajectory.ZigzagDensity)] }, settings with { Mode = EmbroideryMode.Outline }),
+                    trajectory.Rgb, trajectory.ThreadNumber, $"Region {region.Id} outline", trajectory.Id, trajectory.Number, continuous);
             }
             previous = trajectory;
         }

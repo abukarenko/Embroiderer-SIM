@@ -1,4 +1,4 @@
-﻿using EmbroidererSim.Core;
+using EmbroidererSim.Core;
 
 static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 var journal = new BoundedJournal();
@@ -35,7 +35,8 @@ var comments = DesignDocument.Parse("(G1X100)\n$39=10\nG1X1 ; G1Y200\nG1X1");
 Check(comments.Segments.Count == 1 && comments.Height == 0, "Comments, settings and zero length");
 var unsupported = DesignDocument.Parse("G2X1I1");
 Check(unsupported.Warnings.Count == 1 && unsupported.Segments.Count == 0, "Unsupported preview geometry is not fabricated");
-Console.WriteLine("8 geometry checks passed");
+Check(d.SegmentAtOrAfterLine(0)?.Line == 1 && d.SegmentAtOrAfterLine(2)?.Line == 2 && d.SegmentAtOrAfterLine(100) is null,"Browse finds next movement and handles program end");
+Console.WriteLine("Geometry and code browsing checks passed");
 
 var artwork = new VectorArtwork([new VectorContour([new(10, 20), new(20, 20), new(20, 30)], "a", false)], [], "mm");
 var transformed = EmbroideryGenerator.Transform(artwork, new(Scale: 2, Rotation: 90, X: 5, Y: 7));
@@ -70,6 +71,38 @@ Check(preview.Segments.Where(segment => !segment.Jump).All(segment => segment.Fr
 try { EmbroideryGenerator.Generate(artwork, new(StitchLength: 0)); throw new Exception("Accepted zero stitch length"); } catch (ArgumentException) { }
 try { EmbroideryGenerator.Generate(artwork, new(Scale: double.NaN)); throw new Exception("Accepted nonfinite scale"); } catch (ArgumentException) { }
 Console.WriteLine("16 vector import/generation checks passed");
+var straightLine = new[] { new PointMm(0,0), new PointMm(10,0) };
+Check(ZigzagLine.Generate(straightLine,0,2).SequenceEqual(EmbroideryGenerator.Resample(straightLine,2)),"Zero-width line remains running stitch");
+foreach (double width in new[] {1.5,2.0})
+{
+    var zig = ZigzagLine.Generate(straightLine,width,3);
+    Check(Math.Abs(zig.Max(p=>p.Y)-zig.Min(p=>p.Y)-width)<1e-8,"Zigzag width equals finished millimetres");
+    Check(zig.Zip(zig.Skip(1)).All(p=>p.First.Y*p.Second.Y<0),"Zigzag alternates rails");
+    foreach (var max in new[] {.5,2.0,3.0})
+    {
+        var lineArtwork = new VectorArtwork([new(straightLine,"line",false,LineWidth:width)],[],"mm",Regions:[],Threads:[new(1,0x123456)]);
+        var zigResult = EmbroideryGenerator.Generate(lineArtwork,new(Anchor:ImportAnchor.DrawingOrigin,StitchLength:max));
+        var zigPlan = DesignDocument.Parse(zigResult.Gcode);
+        Check(zigPlan.Segments.Where(p=>!p.Jump).All(p=>p.From.DistanceTo(p.To)<=max+1e-8),"Zigzag rounded stitch maximum");
+        Check(Math.Abs(zigPlan.Height-width)<.002,"Regional line keeps width");
+        Check(EmbroideryGenerator.Transform(lineArtwork,new(Scale:3)).Contours[0].LineWidth==width,"Line width stays in finished mm after scale");
+    }
+}
+foreach(double density in new[]{.5,1.25,2.5,5.0})
+{
+    var z=ZigzagLine.Generate([new(0,0),new(20,0)],2,3,density);
+    Check(z.Count-1==(int)Math.Ceiling(40*density),"Density is full zigzag cycles per mm");
+    var closed=ZigzagLine.Generate([new(0,0),new(6,0),new(6,5),new(0,5),new(0,0)],2,.5,density);
+    Check(closed[0].DistanceTo(closed[^1])<1e-8 && closed.Zip(closed.Skip(1)).All(p=>p.First.DistanceTo(p.Second)<=.5),"Density preserves seam and stitch maximum");
+}
+var curvedRail=Enumerable.Range(0,101).Select(i=>new PointMm(10*Math.Cos(i*Math.PI/200),10*Math.Sin(i*Math.PI/200))).ToArray();
+Check(ZigzagLine.Generate(curvedRail,2,20,.5).Count<25,"Curve tessellation does not override requested density");
+var cornerZig = ZigzagLine.Generate([new(0,0),new(5,0),new(5,0),new(5,5)],2,2);
+Check(cornerZig.All(p=>double.IsFinite(p.X)&&double.IsFinite(p.Y)) && cornerZig.All(p=>p.X>=-1 && p.X<=6 && p.Y>=-1 && p.Y<=6),"Corner normals have no miter spikes");
+var closedRail = new[] {new PointMm(0,0),new PointMm(6,0),new PointMm(6,5),new PointMm(0,5),new PointMm(0,0)};
+var closedZig = ZigzagLine.Generate(closedRail,2,3);
+Check(closedZig[0].DistanceTo(closedZig[^1])<1e-8,"Closed zigzag joins same rail without seam gap");
+Console.WriteLine("Zigzag: zero width, 1.5/2 mm width, alternating rails, rounded length bounds, scale and corners passed");
 FillTests.Run();
 Check(GrblSettings.All.Count == 49 && GrblSettings.All.Select(s => s.Id).Distinct().Count() == 49, "GRBL catalog covers 49 unique reported settings");
 GrblSettings.Validate(110, 2400); GrblSettings.Validate(120, 100); GrblSettings.Validate(40, 0);
@@ -163,6 +196,9 @@ if (args.Length >= 2 && args[0] == "--test-regions")
     var unique = TrajectoryPlanner.RemoveDuplicateOutlines(touching,pathOptions,out var removedPaths);
     Check(removedPaths == 1, "Shared boundary removed exactly once regardless of direction");
     Check(TrajectoryPlanner.Build(unique,pathOptions).Count(p => p.Fill && p.Enabled) == 2, "Dedup preserves both fills");
+    var openWithRegions = touching with { Contours = touching.Contours.Concat(new[] { new VectorContour([new(0,0),new(1,0)],"open",false) }).ToArray() };
+    var dedupWithLine = TrajectoryPlanner.RemoveDuplicateOutlines(openWithRegions,pathOptions,out _);
+    Check(TrajectoryPlanner.Build(dedupWithLine,pathOptions).Where(p=>p.RegionId==0).All(p=>p.Enabled),"Outline dedup does not disable open lines");
     TrajectoryPlanner.RemoveDuplicateOutlines(unique,pathOptions,out var removedAgain);
     Check(removedAgain == 0, "Dedup is idempotent");
     var disabled = paths.First(p => !p.Fill);
@@ -207,6 +243,36 @@ if (args.Length >= 2 && args[0] == "--test-regions")
         : new(FillThread:3,OutlineThread:1,Fill:true,Outline:true) }).ToList() };
     star = ThreadPalette.Ensure(star);
     var starPaths = TrajectoryPlanner.Build(star,pathOptions);
+    var thickOutline = starPaths.First(p=>!p.Fill);
+    var thickStar = star with { TrajectoryWidths = new Dictionary<string,double> { [thickOutline.Id]=2 }, TrajectoryDensities = new Dictionary<string,double> { [thickOutline.Id]=2.5 } };
+    var projectOptions=pathOptions with { Scale=1.2, Rotation=27, StitchLength=3, Pattern=TatamiPattern.Herringbone, Underlay=true };
+    var projectFile=Path.Combine("artifacts","roundtrip.embsim");
+    Directory.CreateDirectory("artifacts");
+    var projectCode=EmbroideryGenerator.Generate(thickStar,projectOptions).Gcode;
+    new EmbroideryProject(thickStar,projectOptions,"missing-original.dxf",Gcode:projectCode+"\n(custom edit)").Save(projectFile);
+    var reopenedProject=EmbroideryProject.Load(projectFile);
+    Check(EmbroideryGenerator.Generate(reopenedProject.Artwork,reopenedProject.Options).Gcode==projectCode,"Project round trip preserves complete design and generated code");
+    Check(reopenedProject.Gcode==projectCode+"\n(custom edit)","Project retains edited G-code separately");
+    Check(reopenedProject.Artwork.TrajectoryDensities?[thickOutline.Id]==2.5,"Project preserves zigzag density");
+    Check(reopenedProject.Artwork.TrajectoryWidths?[thickOutline.Id]==2,"Project preserves outline widths");
+    var legacyJson=System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(projectFile))!;
+    legacyJson["Artwork"]!.AsObject().Remove("TrajectoryDensities");
+    foreach(var contour in legacyJson["Artwork"]!["Contours"]!.AsArray()) contour!.AsObject().Remove("ZigzagDensity");
+    File.WriteAllText(projectFile+".legacy",legacyJson.ToJsonString());
+    var legacyProject=EmbroideryProject.Load(projectFile+".legacy");
+    Check(TrajectoryPlanner.Build(legacyProject.Artwork,legacyProject.Options).All(p=>p.ZigzagDensity==1.25),"Older projects get default density");
+    var transformedThick = EmbroideryGenerator.Transform(thickStar,new(Scale:2,Rotation:27));
+    Check(TrajectoryPlanner.Build(transformedThick,pathOptions).Single(p=>p.Id==thickOutline.Id).LineWidth==2,"Outline width survives transforms in finished mm");
+    Check(TrajectoryPlanner.Build(thickStar,pathOptions).Where(p=>p.Id!=thickOutline.Id).All(p=>p.LineWidth==0),"Outline width affects only chosen operation");
+    var thickGenerated = EmbroideryGenerator.Generate(thickStar,pathOptions with {StitchLength=3});
+    var thickSegments = DesignDocument.Parse(thickGenerated.Gcode).Segments.Where(p=>!p.Jump && p.PathId==thickOutline.Id).ToList();
+    Check(thickSegments.Count>10 && thickSegments.All(p=>p.From.DistanceTo(p.To)<=3.000001),"Thick outline emitted with bounded stitch length");
+    Check(thickSegments[0].From.DistanceTo(thickSegments[^1].To)<.002,"Generated closed outline seam is closed");
+    Check(starPaths.Select(p => p.Number).SequenceEqual(Enumerable.Range(1,starPaths.Count)), "Sequential trajectory numbers");
+    var disabledNumbered = star with { TrajectoryEnabled = new Dictionary<string,bool> { [starPaths[0].Id] = false } };
+    Check(TrajectoryPlanner.Build(disabledNumbered,pathOptions).Select(p => (p.Id,p.Number)).SequenceEqual(starPaths.Select(p => (p.Id,p.Number))), "Disabled paths retain numbering");
+    var numberedCode = RegionEmbroidery.Generate(star,pathOptions).Gcode;
+    foreach (var path in starPaths.Where(p => p.Enabled)) Check(numberedCode.Contains($"(TRAJECTORY {path.Number})\r\n(PATH {path.Id})"), "G-code trajectory number matches table");
     Check(starPaths.Count(p => !p.Fill) == 2,"Internal contours do not exist as trajectories");
     Check(starPaths.Count(p => p.Enabled && p.Fill) == 2 && starPaths.Count(p => p.Enabled && !p.Fill) == 2,"Two independent fills and two outlines; no duplicate circular pass");
     var inner = star.Regions!.First(r => r.IsHole);

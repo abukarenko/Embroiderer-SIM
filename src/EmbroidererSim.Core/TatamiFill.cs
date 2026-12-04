@@ -1,4 +1,4 @@
-﻿namespace EmbroidererSim.Core;
+namespace EmbroidererSim.Core;
 
 /// <summary>Even-odd polygon fill. All lengths and topology are evaluated after the DXF transform.</summary>
 public static class TatamiFill
@@ -196,7 +196,11 @@ public static class TatamiFill
             var min = rings.Min(r => r.Points.Min(p => p.Y)); var max = rings.Max(r => r.Points.Max(p => p.Y));
             var rowCount = Math.Ceiling((max - min) / spacing);
             if (rowCount > 100000) throw new ArgumentException("Больше 100 000 рядов: увеличьте шаг заливки");
-            var current = new List<PointMm>();
+            // A cell contains consecutive rows with one-to-one interval connectivity.
+            // Splits/merges at holes end a cell, so opposite sides are sewn separately.
+            var cells = new List<List<List<PointMm>>>();
+            var previous = new List<(List<PointMm> Span, int Cell)>();
+            int plannedPoints = 0;
             var generatedRows = new List<double>();
             for (var row = 0; row < (int)rowCount; row++) generatedRows.Add(min + (row + .5) * (max - min) / rowCount);
             geometry.Charge((long)generatedRows.Count * rings.Count);
@@ -227,16 +231,42 @@ public static class TatamiFill
                 for (var i = 0; i < intersections.Count; i += 2)
                     if (intersections[i + 1] - intersections[i] > Epsilon)
                         spans.Add(Row(intersections[i], intersections[i + 1], y, rowIndex, options));
-                if (rowIndex++ % 2 == 1) { spans.Reverse(); foreach (var span in spans) span.Reverse(); }
-                foreach (var span in spans)
+                rowIndex++;
+                var parents = spans.Select(_ => new List<int>()).ToArray();
+                var children = new int[previous.Count];
+                geometry.Charge((long)spans.Count * previous.Count);
+                for (int i = 0; i < spans.Count; i++)
+                    for (int j = 0; j < previous.Count; j++)
+                        if (Math.Min(spans[i][^1].X, previous[j].Span[^1].X) -
+                            Math.Max(spans[i][0].X, previous[j].Span[0].X) > Epsilon)
+                        { parents[i].Add(j); children[j]++; }
+                var next = new List<(List<PointMm> Span, int Cell)>();
+                for (int i = 0; i < spans.Count; i++)
                 {
+                    int cell;
+                    if (parents[i].Count == 1 && children[parents[i][0]] == 1)
+                        cell = previous[parents[i][0]].Cell;
+                    else { cell = cells.Count; cells.Add([]); }
+                    cells[cell].Add(spans[i]); next.Add((spans[i],cell));
+                    plannedPoints += spans[i].Count;
+                    if (total + plannedPoints > Limit) throw new ArgumentException("Больше 500 000 стежков: увеличьте шаг рядов или длину стежка");
+                }
+                previous = next;
+            }
+            foreach (var cell in cells)
+            {
+                var current = new List<PointMm>();
+                for (int row = 0; row < cell.Count; row++)
+                {
+                    var span = cell[row];
+                    if (row % 2 == 1) span.Reverse();
                     if (current.Count > 0)
                     {
                         var connection = geometry.Connect(current[^1], span[0]);
                         if (connection is null) { AddPath(current.Select(Restore).ToList()); current = []; }
                         else
                         {
-                            // Boundary vertices must survive; resample each edge separately.
+                            // Adjacent rows in the same cell only; never loop around a hole to another cell.
                             for (var i = 1; i < connection.Count; i++)
                                 current.AddRange(SplitEdge(connection[i - 1], connection[i], options.StitchLength - .002).Skip(1));
                         }
@@ -245,8 +275,8 @@ public static class TatamiFill
                     current.AddRange(span.Skip(1));
                     if (total + current.Count > Limit) throw new ArgumentException("Больше 500 000 стежков: увеличьте шаг рядов или длину стежка");
                 }
+                AddPath(current.Select(Restore).ToList());
             }
-            AddPath(current.Select(Restore).ToList());
         }
         if (options.Underlay) Pass(options.FillAngle + 90, options.RowSpacing * 3);
         Pass(options.FillAngle, options.RowSpacing);
@@ -254,6 +284,11 @@ public static class TatamiFill
         {
             var points = contour.Points.ToList();
             if (contour.Closed && points[0].DistanceTo(points[^1]) > Epsilon) points.Add(points[0]);
+            if (!contour.Closed && contour.LineWidth > 0)
+            {
+                AddPath(ZigzagLine.Generate(points,contour.LineWidth,options.StitchLength,contour.ZigzagDensity).Select(p => new PointMm(p.X+center.X,p.Y+center.Y)).ToList());
+                continue;
+            }
             var path = new List<PointMm>();
             for (var i = 1; i < points.Count; i++) path.AddRange(SplitEdge(points[i - 1], points[i], options.StitchLength - .002).Skip(i == 1 ? 0 : 1));
             AddPath(path.Select(p => new PointMm(p.X + center.X, p.Y + center.Y)).ToList());

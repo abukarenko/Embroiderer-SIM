@@ -1,4 +1,4 @@
-﻿using System.Drawing.Drawing2D;
+using System.Drawing.Drawing2D;
 using System.ComponentModel;
 using System.Drawing.Imaging;
 using EmbroidererSim.Core;
@@ -14,9 +14,13 @@ internal sealed class StitchCanvas : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public PointMm Position { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public StitchSegment? InspectionSegment { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool ShowJumps { get; set; } = true;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool ShowPlan { get; set; } = true;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool ShowPreview { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool NeedleDown { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -39,7 +43,7 @@ internal sealed class StitchCanvas : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public double ShortStitchThreshold { get; set; }
     private Bitmap? planLayer, executionLayer;
-    private (Size Size,double Scale,PointF Center,DesignDocument Document,bool Jumps)? planKey;
+    private (Size Size,double Scale,PointF Center,DesignDocument Document,bool Jumps,bool Preview)? planKey;
     private (Size Size,double Scale,PointF Center,DesignDocument Document,string? Selection,double Short)? executionKey;
     private int cachedExecutionCount;
     internal int RenderedPlanSegments { get; private set; }
@@ -88,7 +92,7 @@ internal sealed class StitchCanvas : Control
     }
 
     public void SetDocument(DesignDocument document, bool fit = true)
-    { Document = document; ClearExecution(); planKey = null; Position = new(); if (fit) Fit(); else Invalidate(); }
+    { Document = document; InspectionSegment = null; ClearExecution(); planKey = null; Position = new(); if (fit) Fit(); else Invalidate(); }
 
     public void Fit()
     {
@@ -112,7 +116,7 @@ internal sealed class StitchCanvas : Control
 
     private void EnsurePlanLayer()
     {
-        var key = (ClientSize,scale,center,Document,ShowJumps);
+        var key = (ClientSize,scale,center,Document,ShowJumps,ShowPreview);
         if (planKey == key && planLayer is not null) return;
         if (planLayer?.Size != ClientSize) { planLayer?.Dispose(); planLayer = new Bitmap(Math.Max(1,Width),Math.Max(1,Height),PixelFormat.Format32bppPArgb); }
         using var graphics = Graphics.FromImage(planLayer!); graphics.Clear(Color.Transparent); graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -123,7 +127,7 @@ internal sealed class StitchCanvas : Control
             {
                 if (segment.Jump && !ShowJumps) continue;
                 var a = ScreenPoint(segment.From); var b = ScreenPoint(segment.To); if (!OnScreen(a,b)) continue;
-                var color = segment.Jump ? Color.FromArgb(140,148,148,138) : Color.FromArgb(70,ThreadColor(segment.Thread));
+                var color = segment.Jump ? Color.FromArgb(140,148,148,138) : Color.FromArgb(ShowPreview ? 255 : 70,ThreadColor(segment.Thread));
                 if (!pens.TryGetValue(color.ToArgb(),out var pen))
                 { pens[color.ToArgb()] = pen = new Pen(color,1.1f); if (segment.Jump) pen.DashStyle = DashStyle.Dash; }
                 graphics.DrawLine(pen,a,b); RenderedPlanSegments++;
@@ -205,7 +209,7 @@ internal sealed class StitchCanvas : Control
                 g.FillPath(brush, path); if (region.Rings.Count > 0 && region.Rings[0].Points.Count > 1) g.DrawLines(edge,region.Rings[0].Points.Select(ScreenPoint).ToArray());
             }
         RenderedPlanSegments = RenderedExecutionSegments = 0;
-        if (ShowPlan)
+        if (ShowPlan || ShowPreview)
         {
             EnsurePlanLayer(); g.DrawImageUnscaled(planLayer!,0,0);
             using var active = new Pen(Color.FromArgb(140,ThreadColor(0)),2);
@@ -230,8 +234,16 @@ internal sealed class StitchCanvas : Control
         }
         using (var cutPen = new Pen(Color.FromArgb(211, 104, 77), 1.8f))
             foreach (var cut in Cuts) { var p = ScreenPoint(cut); g.DrawLine(cutPen, p.X - 5, p.Y - 5, p.X + 5, p.Y + 5); g.DrawLine(cutPen, p.X - 5, p.Y + 5, p.X + 5, p.Y - 5); }
-        var needle = ScreenPoint(Position);
-        using var cross = new Pen(NeedleDown ? Color.FromArgb(214, 103, 74) : Color.FromArgb(23, 115, 112), 1.7f);
+        if (InspectionSegment is { } inspected)
+        {
+            using var halo = new Pen(Color.White, 6);
+            using var selectedMove = new Pen(Color.DodgerBlue, 3);
+            if (inspected.Jump) selectedMove.DashStyle = DashStyle.Dash;
+            g.DrawLine(halo, ScreenPoint(inspected.From), ScreenPoint(inspected.To));
+            g.DrawLine(selectedMove, ScreenPoint(inspected.From), ScreenPoint(inspected.To));
+        }
+        var needle = ScreenPoint(InspectionSegment?.From ?? Position);
+        using var cross = new Pen(InspectionSegment is not null ? Color.DodgerBlue : NeedleDown ? Color.FromArgb(214, 103, 74) : Color.FromArgb(23, 115, 112), 1.7f);
         g.DrawLine(cross, needle.X - 18, needle.Y, needle.X + 18, needle.Y);
         g.DrawLine(cross, needle.X, needle.Y - 18, needle.X, needle.Y + 18);
         using (var paper = new SolidBrush(Color.FromArgb(235, BackColor))) g.FillEllipse(paper, needle.X - 7, needle.Y - 7, 14, 14);

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace EmbroidererSim.Core;
@@ -48,6 +48,13 @@ public sealed class DesignDocument
         int lo = 0, hi = Segments.Count;
         while (lo < hi) { int mid = lo+(hi-lo)/2; if (Segments[mid].Line < line) lo = mid+1; else hi = mid; }
         for (int i=lo; i<Segments.Count && Segments[i].Line==line; i++) yield return Segments[i];
+    }
+
+    public StitchSegment? SegmentAtOrAfterLine(int line)
+    {
+        int lo = 0, hi = Segments.Count;
+        while (lo < hi) { int mid = lo+(hi-lo)/2; if (Segments[mid].Line < line) lo = mid+1; else hi = mid; }
+        return lo < Segments.Count ? Segments[lo] : null;
     }
 
     public static DesignDocument Parse(string source)

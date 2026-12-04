@@ -72,6 +72,7 @@ class FirmwareMachine:
         self.max_rpm = 1000.0
         self.step_once = False
         self.pause_after_step = False
+        self.thread_change_pending = False
         self.timer_due = {self.TIM2: None, self.TIM3: None}
         self.last_point = (0.0, 0.0)
         self.uc.mem_write(0x0803F800, (eeprom or b"\xff" * 1024)[:1024])
@@ -181,6 +182,7 @@ class FirmwareMachine:
                         self.running = False
             if "Change thread" in text:
                 self.color += 1
+                self.thread_change_pending = True
         elif char != "\r":
             self.serial_partial += char
         self._ret()
@@ -353,6 +355,7 @@ class FirmwareMachine:
         return tuple(steps[i] / max(0.001, scale[i]) for i in (0, 1))
 
     def realtime(self, text):
+        if text == "~": self.thread_change_pending = False
         codes = {"!": 0x21, "~": 0x7e, "?": 0x3f,
                  "feed_reset": 0x90, "feed_plus10": 0x91, "feed_minus10": 0x92,
                  "feed_plus1": 0x93, "feed_minus1": 0x94,

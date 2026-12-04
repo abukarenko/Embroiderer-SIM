@@ -1,10 +1,10 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text;
 
 namespace EmbroidererSim.Core;
 
-public sealed record VectorContour(IReadOnlyList<PointMm> Points, string Layer, bool Closed, int? FillRgb = null, int? OutlineRgb = null, int? OutlineThread = null);
-public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName, IReadOnlyList<EmbroideryRegion>? Regions = null, IReadOnlyDictionary<string, bool>? TrajectoryEnabled = null, IReadOnlyList<EmbroideryThread>? Threads = null, IReadOnlyDictionary<string,int>? TrajectoryThreads = null)
+public sealed record VectorContour(IReadOnlyList<PointMm> Points, string Layer, bool Closed, int? FillRgb = null, int? OutlineRgb = null, int? OutlineThread = null, double LineWidth = 0, double ZigzagDensity = 1.25);
+public sealed record VectorArtwork(IReadOnlyList<VectorContour> Contours, IReadOnlyList<string> Warnings, string UnitsName, IReadOnlyList<EmbroideryRegion>? Regions = null, IReadOnlyDictionary<string, bool>? TrajectoryEnabled = null, IReadOnlyList<EmbroideryThread>? Threads = null, IReadOnlyDictionary<string,int>? TrajectoryThreads = null, IReadOnlyDictionary<string,double>? TrajectoryWidths = null, IReadOnlyDictionary<string,double>? TrajectoryDensities = null)
 {
     public double MinX => Contours.SelectMany(c => c.Points).Min(p => p.X);
     public double MaxX => Contours.SelectMany(c => c.Points).Max(p => p.X);
@@ -43,7 +43,7 @@ public static class EmbroideryGenerator
             var y = (p.Y - cy) * options.Scale;
             return new(x * cos - y * sin, x * sin + y * cos);
         }
-        var relative = new VectorArtwork(artwork.Contours.Select(c => c with { Points = c.Points.Select(Linear).ToList() }).ToList(), artwork.Warnings, artwork.UnitsName, TrajectoryEnabled: artwork.TrajectoryEnabled, Threads: artwork.Threads, TrajectoryThreads: artwork.TrajectoryThreads);
+        var relative = new VectorArtwork(artwork.Contours.Select(c => c with { Points = c.Points.Select(Linear).ToList() }).ToList(), artwork.Warnings, artwork.UnitsName, TrajectoryEnabled: artwork.TrajectoryEnabled, Threads: artwork.Threads, TrajectoryThreads: artwork.TrajectoryThreads, TrajectoryWidths: artwork.TrajectoryWidths, TrajectoryDensities: artwork.TrajectoryDensities);
         var origin = Linear(new(0, 0));
         var anchor = options.Anchor switch
         {
@@ -169,7 +169,7 @@ public static class EmbroideryGenerator
         static string XY(PointMm p) => FormattableString.Invariant($"X{p.X:0.###}Y{p.Y:0.###}");
         foreach (var contour in contours)
         {
-            var samples = Resample(contour.Points, options.StitchLength).Select(Round).ToList();
+            var samples = (contour.LineWidth > 0 && !contour.Closed ? ZigzagLine.Generate(contour.Points, contour.LineWidth, options.StitchLength, contour.ZigzagDensity) : Resample(contour.Points, options.StitchLength)).Select(Round).ToList();
             var points = new List<PointMm>();
             foreach (var point in samples) if (points.Count == 0 || point != points[^1]) points.Add(point);
             if (points.Count < 2) continue;

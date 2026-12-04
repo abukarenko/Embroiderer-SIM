@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Diagnostics;
 using System.Text.Json;
 using EmbroidererSim.Core;
@@ -12,7 +12,7 @@ internal sealed class MainForm : Form
     private readonly FirmwareSession session = new();
     private readonly StitchCanvas canvas = new();
     private readonly NeedlePanel needle = new();
-    private readonly RichTextBox code = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), BorderStyle = BorderStyle.None, WordWrap = false, AcceptsTab = true, HideSelection = false, SelectionBackColor = Color.FromArgb(225, 238, 218), BackColor = Color.FromArgb(250, 251, 248), ForeColor = Color.FromArgb(48, 68, 61), DetectUrls = false };
+    private readonly NumberedCodeBox code = new() { Dock = DockStyle.Fill, Font = new Font("Consolas", 10), BorderStyle = BorderStyle.None, WordWrap = false, AcceptsTab = true, HideSelection = false, SelectionBackColor = Color.FromArgb(225, 238, 218), BackColor = Color.FromArgb(250, 251, 248), ForeColor = Color.FromArgb(48, 68, 61), DetectUrls = false };
     private readonly RichTextBox journal = new() { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 9), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(29, 42, 38), ForeColor = Color.FromArgb(211, 224, 214), WordWrap = false };
     private readonly Label state = new() { Text = "Подготовка…", AutoSize = false, Height = 42, Font = new Font("Segoe UI Semibold", 15), Dock = DockStyle.Top, ForeColor = Color.FromArgb(17, 119, 113), Padding = new Padding(12, 8, 0, 0) };
     private readonly Label coordinates = new() { Text = "X   0.000 мм\nY   0.000 мм", Height = 66, Dock = DockStyle.Top, Font = new Font("Consolas", 15), Padding = new Padding(14, 8, 0, 0) };
@@ -28,6 +28,7 @@ internal sealed class MainForm : Form
     private readonly ToolStripComboBox variant = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 88 };
     private readonly ToolStripComboBox speed = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
     private readonly NumericUpDown maxRpm = new() { Minimum = 120, Maximum = 6000, Value = 1000, Increment = 100, Width = 100 };
+    private readonly CheckBox autoOperator = new() { Text = "Автообрезка и смена нити", Dock = DockStyle.Top, Height = 42, Font = new Font("Segoe UI", 9) };
     private readonly Button hardwareButton = new() { Text = "Пауза / Пуск · IN3", Font = new Font("Segoe UI", 9), Height = 34, Dock = DockStyle.Top, FlatStyle = FlatStyle.Flat };
     private readonly ToolStripButton run, pause, step, reset, importDxf;
     private readonly Button applySettings = new() { Text = "Записать настройки в симулятор", Height = 34, Dock = DockStyle.Bottom, FlatStyle = FlatStyle.Flat };
@@ -48,10 +49,18 @@ internal sealed class MainForm : Form
     private long lastJournalPaint;
     private int codeWindowStart, codeWindowCount, journalRevision = -1;
     private bool loadingCode, codeDirty, drawingDirty;
-    private const int CodePageSize = 500, FullEditorLimit = 1200;
+    private bool codeWindowDirty, slideQueued;
+    private List<string> codeCache = [];
+    private const int CodePageSize = 500, FullEditorLimit = 500;
     private string? lastSettingsFingerprint;
     private JsonElement? latest;
     private int previousLine = -2;
+    private readonly CheckBox followCode = new() { Text = "Следить за выполнением", Checked = true, Dock = DockStyle.Top, Height = 26 };
+    private bool selectingCode;
+    private int inspectedLine = -1;
+    private string? sourcePath, projectPath;
+    private EmbroideryProject? currentProject;
+    private string WorkingDirectory => Path.GetDirectoryName(sourcePath) ?? Path.Combine(root,"examples");
     private string fileName = "Демонстрация · два цвета";
     private DesignDocument document = DesignDocument.Parse("");
     private string? capturePath;
@@ -61,7 +70,7 @@ internal sealed class MainForm : Form
     {
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
         this.root = root; this.arguments = arguments;
-        Text = "Вышиватель SIM 0.4.6 · виртуальная вышивальная машина";
+        Text = "Вышиватель SIM 0.4.16 · виртуальная вышивальная машина";
         Size = new Size(1440, 900); MinimumSize = new Size(1120, 740); StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10); BackColor = Color.FromArgb(238, 242, 237);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -70,6 +79,19 @@ internal sealed class MainForm : Form
         layout.RowStyles.Add(new(SizeType.Absolute, 76)); layout.RowStyles.Add(new(SizeType.Absolute, 46));
         layout.RowStyles.Add(new(SizeType.Percent, 100)); layout.RowStyles.Add(new(SizeType.Absolute, 32));
         Controls.Add(layout);
+        var menu = new MenuStrip();
+        var fileMenu = new ToolStripMenuItem("Файл"); menu.Items.Add(fileMenu);
+        void Menu(string title, Func<Task> action, Keys shortcut = Keys.None)
+        { var item = new ToolStripMenuItem(title) { ShortcutKeys=shortcut }; item.Click += async (_,_) => await Guard(action); fileMenu.DropDownItems.Add(item); }
+        Menu("Открыть…",Open,Keys.Control|Keys.O);
+        Menu("Импорт DXF…",ImportDxf);
+        Menu("Редактировать рисунок проекта…",EditProject);
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        Menu("Сохранить проект…",SaveProject,Keys.Control|Keys.S);
+        Menu("Сохранить G-code…",Save,Keys.Control|Keys.Shift|Keys.S);
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        Menu("Выход",()=>{Close();return Task.CompletedTask;});
+        MainMenuStrip=menu; Controls.Add(menu);
         var header = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 49, 41), Margin = new Padding(0) };
         header.Controls.Add(new Label { Text = "ВЫШИВАТЕЛЬ  /  SIM", AutoSize = true, ForeColor = Color.FromArgb(242, 246, 230), Font = new Font("Segoe UI Semibold", 21), Location = new Point(18, 8) });
         header.Controls.Add(new Label { Text = "ARM  ·  прошивка 0.4.0  ·  виртуальный стенд", AutoSize = true, ForeColor = Color.FromArgb(162, 193, 175), Font = new Font("Segoe UI", 10), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(950, 24) });
@@ -98,7 +120,8 @@ internal sealed class MainForm : Form
         layout.Controls.Add(body, 0, 2);
         var side = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
         var info = new Panel { Height = 225, Dock = DockStyle.Top }; info.Controls.Add(metrics); info.Controls.Add(coordinates); info.Controls.Add(state);
-        var mechanics = new Panel { Height = 120, Dock = DockStyle.Top, Padding = new Padding(14, 6, 14, 6) };
+        var mechanics = new Panel { Height = 162, Dock = DockStyle.Top, Padding = new Padding(14, 6, 14, 6) };
+        mechanics.Controls.Add(autoOperator);
         mechanics.Controls.Add(hardwareButton);
         var modeRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 66 };
         modeRow.Controls.Add(new Label { Text = "Датчик иглы IN4", AutoSize = true });
@@ -128,18 +151,33 @@ internal sealed class MainForm : Form
         jumps.CheckedChanged += (_, _) => { canvas.ShowJumps = jumps.Checked; canvas.Invalidate(); };
         var plan = new CheckBox { Text = "План", Checked = true, AutoSize = true };
         plan.CheckedChanged += (_, _) => { canvas.ShowPlan = plan.Checked; canvas.Invalidate(); };
-        fieldTools.Controls.Add(jumps); fieldTools.Controls.Add(plan);
+        var preview = new CheckBox { Text = "Превью", AutoSize = true };
+        preview.CheckedChanged += (_,_) => { canvas.ShowPreview=preview.Checked; canvas.Invalidate(); };
+        fieldTools.Controls.Add(jumps); fieldTools.Controls.Add(plan); fieldTools.Controls.Add(preview);
         field.Controls.Add(canvas); field.Controls.Add(fieldTools); body.Controls.Add(field, 1, 0);
         canvas.PointerChanged += text => pointer.Text = text;
 
         var tabs = new TabControl { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10), Margin = new Padding(0) };
         var sourceTab = new TabPage("G-code") { Padding = new Padding(8), BackColor = Color.White };
         var applyCode = new Button { Text = "Применить текст и обновить план", Dock = DockStyle.Bottom, Height = 34, FlatStyle = FlatStyle.Flat };
+        var saveCode = new Button { Text="Сохранить G-code…", Dock=DockStyle.Bottom, Height=32 };
+        saveCode.Click += async (_,_) => await Guard(Save);
         applyCode.Click += async (_, _) => await Guard(async () => { SetDocument(SourceFromEditor()); await Reset(); });
         codePages.Controls.Add(previousPage); codePages.Controls.Add(nextPage);
         previousPage.Click += (_,_) => ChangeCodePage(-CodePageSize); nextPage.Click += (_,_) => ChangeCodePage(CodePageSize);
-        code.TextChanged += (_,_) => { if (!loadingCode) { codeDirty = true; UpdateCodePageButtons(); } };
-        sourceTab.Controls.Add(code); sourceTab.Controls.Add(codePages); sourceTab.Controls.Add(activeLine); sourceTab.Controls.Add(applyCode);
+        code.TextChanged += (_,_) => { if (!loadingCode) { codeDirty = true; codeWindowDirty = true; inspectedLine = -1; canvas.InspectionSegment = null; canvas.Invalidate(); activeLine.Text = "Код изменён — примените текст для обновления рисунка"; UpdateCodePageButtons(); } };
+        var codeHost = new Panel { Dock = DockStyle.Fill };
+        codeHost.Controls.Add(code); codeHost.Controls.Add(code.CreateGutter());
+        code.ViewportChanged += (_, _) => QueueCodeSlide();
+        code.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) BrowseCodeSelection(); };
+        code.KeyUp += (_, e) => { if (e.KeyCode is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown) BrowseCodeSelection(); };
+        followCode.CheckedChanged += (_, _) =>
+        {
+            if (!followCode.Checked) return;
+            inspectedLine = -1; canvas.InspectionSegment = null; canvas.Invalidate();
+            if (latest is { } value) { int line = value.GetProperty("line").GetInt32(); HighlightCode(line); activeLine.Text = $"Выполняется строка {line+1} из {document.Lines.Length}" + CodeRangeLabel; }
+        };
+        sourceTab.Controls.Add(codeHost); sourceTab.Controls.Add(followCode); sourceTab.Controls.Add(codePages); sourceTab.Controls.Add(activeLine); sourceTab.Controls.Add(applyCode); sourceTab.Controls.Add(saveCode);
         code.VisibleChanged += (_,_) => { if (code.Visible && latest is { } value) HighlightCode(value.GetProperty("line").GetInt32()); };
         var logTab = new TabPage("Журнал") { Padding = new Padding(4) };
         var input = new TextBox { Dock = DockStyle.Bottom, PlaceholderText = "Команда + Enter, например $$ или M8", Font = new Font("Consolas", 10) };
@@ -162,6 +200,7 @@ internal sealed class MainForm : Form
         variant.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(Reset); };
         speed.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "speed", value = SimulationSpeed })); };
         needleMode.SelectedIndexChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] })); };
+        autoOperator.CheckedChanged += async (_, _) => { if (ready) await Guard(() => Send(new { op = "auto_operator", enabled = autoOperator.Checked })); };
         hardwareButton.MouseDown += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = true })); };
         hardwareButton.MouseUp += async (_, _) => { if (ready) await Guard(() => Send(new { op = "button", pressed = false })); };
         hardwareButton.MouseCaptureChanged += async (_, _) => { if (ready && !hardwareButton.Capture) await Guard(() => Send(new { op = "button", pressed = false })); };
@@ -274,7 +313,8 @@ internal sealed class MainForm : Form
 
     private void SetDocument(string source)
     {
-        document = DesignDocument.Parse(source); codeDirty = false; DisplayCodeWindow(0); canvas.SetDocument(document); started = false; previousLine = -2;
+        inspectedLine = -1; canvas.InspectionSegment = null; followCode.Checked = true;
+        document = DesignDocument.Parse(source); codeCache = document.Lines.ToList(); codeWindowDirty = false; codeDirty = false; DisplayCodeWindow(0); canvas.SetDocument(document); started = false; previousLine = -2;
         fileLabel.Text = fileName;
         designInfo.Text = $"ПЛАН G-CODE\n{document.Stitches:N0} стежков\n{document.Width:F1} × {document.Height:F1} мм\nНить по плану: {document.ThreadLength:F0} мм";
         foreach (var warning in document.Warnings) Log(warning);
@@ -283,16 +323,18 @@ internal sealed class MainForm : Form
 
     private async Task Open()
     {
-        using var dialog = new OpenFileDialog { Filter = "G-code и DXF|*.ngc;*.gcode;*.nc;*.tap;*.txt;*.dxf|DXF|*.dxf|Все файлы|*.*", Title = "Открыть программу вышивки" };
+        using var dialog = new OpenFileDialog { Filter = "Вышивка и проекты|*.embsim;*.ngc;*.gcode;*.nc;*.tap;*.txt;*.dxf|Проект вышивки|*.embsim|DXF|*.dxf|Все файлы|*.*", Title = "Открыть программу или проект вышивки", InitialDirectory=WorkingDirectory };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (Path.GetExtension(dialog.FileName).Equals(".embsim",StringComparison.OrdinalIgnoreCase)) { await OpenProject(dialog.FileName); return; }
         if (Path.GetExtension(dialog.FileName).Equals(".dxf", StringComparison.OrdinalIgnoreCase)) { await ImportDxfFile(dialog.FileName); return; }
+        sourcePath=dialog.FileName; currentProject=null; projectPath=null;
         fileName = Path.GetFileName(dialog.FileName); SetDocument(await File.ReadAllTextAsync(dialog.FileName));
         if (ready) await Reset();
     }
 
     private async Task ImportDxf()
     {
-        using var dialog = new OpenFileDialog { Filter = "DXF|*.dxf|Все файлы|*.*", Title = "Импорт векторного рисунка", InitialDirectory = Path.Combine(root, "examples") };
+        using var dialog = new OpenFileDialog { Filter = "DXF|*.dxf|Все файлы|*.*", Title = "Импорт векторного рисунка", InitialDirectory = WorkingDirectory };
         if (dialog.ShowDialog(this) == DialogResult.OK) await ImportDxfFile(dialog.FileName);
     }
 
@@ -309,6 +351,7 @@ internal sealed class MainForm : Form
         var speed = (int)Math.Round((settings?.GetProperty("35").GetDouble() ?? 74) * 10);
         using var import = new DxfImportDialog(root, path, vector, neutral, maximum, speed);
         if (import.ShowDialog(this) != DialogResult.OK || import.Result is not { } result) { footer.Text = "Импорт DXF отменён"; return; }
+        sourcePath=path; projectPath=null; currentProject=import.Project;
         fileName = Path.GetFileNameWithoutExtension(path) + ".ngc · из DXF";
         SetDocument(result.Gcode);
         foreach (var warning in result.Artwork.Warnings) Log(warning);
@@ -316,9 +359,41 @@ internal sealed class MainForm : Form
         if (ready) await Reset();
     }
 
+    private async Task OpenProject(string path)
+    {
+        if (latest?.GetProperty("running").GetBoolean()==true) { footer.Text="Перед открытием проекта выполните сброс"; return; }
+        var project=EmbroideryProject.Load(path);
+        var code=project.Gcode ?? EmbroideryGenerator.Generate(project.Artwork,project.Options).Gcode;
+        currentProject=project; projectPath=path; sourcePath=path;
+        fileName=Path.GetFileName(path); SetDocument(code);
+        if (ready) await Reset();
+        await EditProject();
+    }
+
+    private async Task EditProject()
+    {
+        if(currentProject is null) { footer.Text="Сначала импортируйте DXF или откройте проект"; return; }
+        if (latest?.GetProperty("running").GetBoolean()==true) { footer.Text="Перед правкой рисунка выполните сброс"; return; }
+        using var editor=new DxfImportDialog(root,currentProject.SourcePath,currentProject.Artwork,
+            (int)Math.Round((latest?.GetProperty("settings").GetProperty("34").GetDouble() ?? 50)*10),
+            (int)Math.Round((latest?.GetProperty("settings").GetProperty("36").GetDouble() ?? 86)*10),currentProject.Options.Pwm);
+        editor.RestoreProject(currentProject);
+        if(editor.ShowDialog(this)!=DialogResult.OK || editor.Result is not {} result) return;
+        currentProject=editor.Project; SetDocument(result.Gcode);
+        if(ready) await Reset();
+    }
+
+    private Task SaveProject()
+    {
+        if(currentProject is null) { footer.Text="Для проекта сначала импортируйте DXF"; return Task.CompletedTask; }
+        using var dialog=new SaveFileDialog { Filter="Проект вышивки|*.embsim", InitialDirectory=projectPath is null ? WorkingDirectory : Path.GetDirectoryName(projectPath), FileName=Path.GetFileName(projectPath ?? Path.ChangeExtension(sourcePath ?? "embroidery",".embsim")) };
+        if(dialog.ShowDialog(this)==DialogResult.OK) { (currentProject with { Gcode=SourceFromEditor() }).Save(dialog.FileName); projectPath=dialog.FileName; footer.Text="Проект сохранён: "+dialog.FileName; }
+        return Task.CompletedTask;
+    }
+
     private async Task Save()
     {
-        using var dialog = new SaveFileDialog { Filter = "G-code|*.ngc|Все файлы|*.*", FileName = "embroidery.ngc" };
+        using var dialog = new SaveFileDialog { Filter = "G-code|*.ngc|Все файлы|*.*", FileName = sourcePath is null ? "embroidery.ngc" : Path.GetFileNameWithoutExtension(sourcePath)+".ngc", InitialDirectory=WorkingDirectory };
         if (dialog.ShowDialog(this) == DialogResult.OK) { await File.WriteAllTextAsync(dialog.FileName, SourceFromEditor()); footer.Text = "Сохранено: " + dialog.FileName; }
     }
 
@@ -336,6 +411,7 @@ internal sealed class MainForm : Form
         await Send(new { op = "reset", variant = variant.Text });
         await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
         await Send(new { op = "rpm", value = (double)maxRpm.Value });
+        await Send(new { op = "auto_operator", enabled = autoOperator.Checked });
         await Send(new { op = "load", text = document.Source });
         UpdateButtons();
     }
@@ -367,6 +443,7 @@ internal sealed class MainForm : Form
                     await Send(new { op = "speed", value = SimulationSpeed });
                     await Send(new { op = "needle", mode = new[] { "auto", "up", "down" }[needleMode.SelectedIndex] });
                     await Send(new { op = "rpm", value = (double)maxRpm.Value });
+                    await Send(new { op = "auto_operator", enabled = autoOperator.Checked });
                     await Send(new { op = "load", text = document.Source });
                     if (capturePath is not null) { if (!arguments.Contains("--capture-grbl")) await Run(); captureTimer.Start(); }
                 });
@@ -439,10 +516,10 @@ internal sealed class MainForm : Form
         if (line != previousLine && line >= 0 && line < document.Lines.Length)
         {
             previousLine = line; HighlightCode(line);
-            activeLine.Text = $"Выполняется строка {line + 1} из {document.Lines.Length}" + CodeRangeLabel;
+            if (followCode.Checked && !codeDirty) activeLine.Text = $"Выполняется строка {line + 1} из {document.Lines.Length}" + CodeRangeLabel;
         }
         progress.Value = s.GetProperty("total").GetInt32() == 0 ? 0 : Math.Clamp((s.GetProperty("ack").GetInt32() + 1) * 100 / Math.Max(1, document.Lines.Length), 0, 100);
-        if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; activeLine.Text = "Программа завершена"; }
+        if (s.GetProperty("finished").GetBoolean()) { progress.Value = 100; if (followCode.Checked && !codeDirty) activeLine.Text = "Программа завершена"; }
         footer.Text = needle.Tail ? "Обрежьте хвостик и нажмите Пуск или кнопку IN3" : $"{variant.Text} · ARM ELF 0.4.0 · {state.Text}" + (s.TryGetProperty("actualSpeed", out var tempo) ? $" · время {tempo.GetDouble():F2}×" : "");
         if (s.TryGetProperty("overrides", out var overrides)) overrideInfo.Text = $"Подача {overrides.GetProperty("feed").GetInt32()}% · Привод {overrides.GetProperty("spindle").GetInt32()}%";
         if (s.TryGetProperty("actualSpeed", out var actualSpeed))
@@ -491,39 +568,110 @@ internal sealed class MainForm : Form
 
     private void DisplayCodeWindow(int first)
     {
-        bool paged = document.Lines.Length > FullEditorLimit;
-        codeWindowStart = paged ? Math.Clamp(first,0,document.Lines.Length-1) : 0;
-        codeWindowCount = paged ? Math.Min(CodePageSize,document.Lines.Length-codeWindowStart) : document.Lines.Length;
+        CommitCodeWindow();
+        bool paged = codeCache.Count > FullEditorLimit;
+        codeWindowStart = paged ? Math.Clamp(first,0,Math.Max(0,codeCache.Count-CodePageSize)) : 0;
+        codeWindowCount = paged ? Math.Min(CodePageSize,codeCache.Count-codeWindowStart) : codeCache.Count;
         loadingCode = true;
         try
         {
-            code.Text = paged ? string.Join("\n",document.Lines.Skip(codeWindowStart).Take(codeWindowCount)) : document.Source;
+            code.FirstLineNumber = codeWindowStart + 1;
+            code.Text = paged ? string.Join("\n",codeCache.Skip(codeWindowStart).Take(codeWindowCount)) : string.Join("\n",codeCache);
             code.ClearUndo();
         }
         finally { loadingCode = false; }
-        codePages.Visible = paged; UpdateCodePageButtons();
+        codePages.Visible = false; UpdateCodePageButtons();
     }
 
     private void ChangeCodePage(int delta)
     {
         if (codeDirty || code.ReadOnly) return;
         DisplayCodeWindow(Math.Max(0,codeWindowStart+delta));
-        activeLine.Text = $"G-code: {document.Lines.Length} строк" + CodeRangeLabel;
+        BrowseCodeSelection();
+
+    }
+
+    private void CommitCodeWindow()
+    {
+        if (!codeWindowDirty) return;
+        var lines = code.Text.Replace("\r", "").Split('\n');
+        codeCache.RemoveRange(codeWindowStart, codeWindowCount);
+        codeCache.InsertRange(codeWindowStart, lines);
+        codeWindowCount = lines.Length; codeWindowDirty = false;
     }
 
     private string SourceFromEditor()
     {
         if (!codeDirty) return document.Source;
-        if (document.Lines.Length <= FullEditorLimit) return code.Text;
-        return string.Join("\n",document.Lines.Take(codeWindowStart).Concat(code.Text.Replace("\r", "").Split('\n')).Concat(document.Lines.Skip(codeWindowStart+codeWindowCount)));
+        CommitCodeWindow();
+        return string.Join("\n",codeCache);
+    }
+
+    private void QueueCodeSlide()
+    {
+        if (loadingCode || selectingCode || slideQueued || !IsHandleCreated || !code.IsHandleCreated || IsDisposed) return;
+        slideQueued = true;
+        BeginInvoke(() => { slideQueued = false; if (!IsDisposed) SlideCodeWindow(); });
+    }
+
+    private void SlideCodeWindow()
+    {
+        if (loadingCode || selectingCode || codeCache.Count <= FullEditorLimit || !code.IsHandleCreated || !code.Visible) return;
+        CommitCodeWindow();
+        int top = code.GetLineFromCharIndex(code.GetCharIndexFromPosition(new Point(0,0)));
+        int bottom = code.GetLineFromCharIndex(code.GetCharIndexFromPosition(new Point(0,Math.Max(0,code.ClientSize.Height-1))));
+        if (!(top < 40 && codeWindowStart > 0 || bottom >= codeWindowCount-40 && codeWindowStart+codeWindowCount < codeCache.Count)) return;
+        int globalTop = codeWindowStart+top;
+        int start = Math.Clamp(globalTop-100,0,Math.Max(0,codeCache.Count-CodePageSize));
+        if (start == codeWindowStart) return;
+        // Do not break a multi-line selection across a window boundary.
+        int selectionLine = code.GetLineFromCharIndex(code.SelectionStart);
+        int selectionEndLine = code.GetLineFromCharIndex(code.SelectionStart+code.SelectionLength);
+        int globalSelection = codeWindowStart+selectionLine;
+        if (code.SelectionLength > 0 && (globalSelection < start || codeWindowStart+selectionEndLine >= start+CodePageSize)) return;
+        int column = code.SelectionStart-code.GetFirstCharIndexFromLine(selectionLine);
+        int length = code.SelectionLength;
+        int topY = code.GetPositionFromCharIndex(code.GetFirstCharIndexFromLine(top)).Y;
+        var scroll = code.ScrollPosition();
+        selectingCode = true;
+        try
+        {
+            DisplayCodeWindow(start);
+            int localSelection = Math.Clamp(globalSelection-start,0,codeWindowCount-1);
+            int index = code.GetFirstCharIndexFromLine(localSelection);
+            code.Select(Math.Clamp(index+column,0,code.TextLength),Math.Min(length,Math.Max(0,code.TextLength-index-column)));
+            int newTop = code.GetFirstCharIndexFromLine(globalTop-start);
+            var now = code.ScrollPosition();
+            int newY = code.GetPositionFromCharIndex(newTop).Y;
+            code.SetScrollPosition(new Point(scroll.X,Math.Max(0,now.Y+newY-topY)));
+        }
+        finally { selectingCode = false; code.Invalidate(); }
+    }
+
+    private void BrowseCodeSelection()
+    {
+        if (loadingCode || selectingCode) return;
+        followCode.Checked = false;
+        if (codeDirty) { activeLine.Text = "Код изменён — примените текст для обновления рисунка"; return; }
+        inspectedLine = codeWindowStart + code.GetLineFromCharIndex(code.SelectionStart);
+        canvas.InspectionSegment = document.SegmentAtOrAfterLine(inspectedLine);
+        canvas.Invalidate();
+        var segment = canvas.InspectionSegment;
+        activeLine.Text = $"Просмотр строки {inspectedLine+1}" + (segment is null ? " · нет движения" :
+            $" · начало X{segment.From.X:0.###} Y{segment.From.Y:0.###}" + (segment.Line != inspectedLine ? $" (стр. {segment.Line+1})" : ""));
     }
 
     private void HighlightCode(int line)
     {
-        if (!code.Visible || codeDirty || line < 0 || line >= document.Lines.Length) return;
-        if (line < codeWindowStart || line >= codeWindowStart+codeWindowCount) DisplayCodeWindow(line/CodePageSize*CodePageSize);
+        if (!followCode.Checked || !code.Visible || codeDirty || line < 0 || line >= document.Lines.Length) return;
+        if (line < codeWindowStart || line >= codeWindowStart+codeWindowCount) DisplayCodeWindow(Math.Max(0,line-100));
         int first = code.GetFirstCharIndexFromLine(line-codeWindowStart);
-        if (first >= 0 && (code.ReadOnly || started)) { code.Select(first,document.Lines[line].Length); code.ScrollToCaret(); }
+        if (first >= 0 && (code.ReadOnly || started))
+        {
+            selectingCode = true;
+            try { code.Select(first,document.Lines[line].Length); code.ScrollToCaret(); }
+            finally { selectingCode = false; }
+        }
     }
 
     private void FlushMessages()

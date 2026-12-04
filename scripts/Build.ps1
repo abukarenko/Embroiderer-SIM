@@ -9,7 +9,7 @@ if ($LASTEXITCODE) { throw 'Install engine/requirements.txt using the chosen Pyt
 $outDir = Join-Path $simRoot $OutputDirectory
 dotnet publish (Join-Path $simRoot 'src/EmbroidererSim/EmbroidererSim.csproj') -c Release -o $outDir --nologo
 if ($LASTEXITCODE) { throw 'Desktop build failed.' }
-foreach ($folder in @('engine','firmware','examples')) {
+foreach ($folder in @('engine','firmware','examples','docs')) {
     Copy-Item -LiteralPath (Join-Path $simRoot $folder) -Destination $outDir -Recurse -Force
 }
 @{ python = $pythonPath } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outDir 'runtime.json') -Encoding UTF8
